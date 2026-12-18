@@ -409,6 +409,8 @@ try{
    ['future',JSON.stringify({v:2,n:361,lit:'f'.repeat(90)+'1',done:true,sky:6})],
    ['array','[1,2,3]'],['empty',''],['denied',null]]
   for(const [name,raw] of saves){
+   // Write now, so the closing page has nothing left to flush over the plant.
+   await page.evaluate(()=>__akari.save())
    await page.evaluate(v=>sessionStorage.setItem('akari-next',v),JSON.stringify(raw))
    await page.reload({timeout:90000})
    const first=await shot(0,name==='broken'?'memory-broken':null),m=first.memory

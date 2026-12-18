@@ -5340,7 +5340,8 @@ function dressGifts(){
  }
  // The bud breathes and sheds a few sparks, so small eyes find it.
  for(const f of floaters){
-  if(!f.b.bud||!f.b.o.visible||now<f.sparkAt)continue
+  // Only once the film has grown round the bud, so the sparks frame it.
+  if(!f.b.bud||!f.b.o.visible||now<f.sparkAt||f.b.size<16)continue
   f.sparkAt=now+.28
   twinkleBurst(f.b.x,f.b.y,3,{spread:30,life:.9,size:3,color:f.b.bud.userData.shell.color.getHex(),z:288})
  }
