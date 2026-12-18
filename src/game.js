@@ -24,6 +24,11 @@ canvas.addEventListener('pointerdown',e=>{
  let atWand=Math.hypot(p.x+124,p.y-536)<63
  let hit=flying.filter(b=>(!atWand||now-b.start>.72)&&Math.hypot(b.x-p.x,b.y-p.y)<max(35,b.size+11))
   .sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y))[0]
+ if(!hit&&!winter&&!atWand){
+  if(takeGift(p))return
+  const lantern=lanternAt(p)
+  if(lantern){sendLantern(lantern);return}
+ }
  pointer={...p,id:e.pointerId,dx:0,dy:0,hit}
  if(hit)hit.drag=true
  else{held=glass(1);held.down=now;inflate(held,0)}
@@ -91,6 +96,7 @@ function frame(ms){
   updateTown()
  }
  if(!festival)updateFilm()
+ chronicleUpdate()
  const breath=held?smooth((now-held.down)*3):releaseBreath*(1-smooth((now-exhaleEnd)/.36))
  animatePrincess(now,breath)
  if(winter)landscape.weather(breath)
@@ -105,11 +111,14 @@ function frame(ms){
 }
 window.__akari={
  goScene,
- state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
+ state:()=>festival?{...festivalWorld.state(),...chronicleState()}:({scene:winter?"winter":"tower",...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
  princess:{hairStrands},holding:held?.size||0,time:+now.toFixed(2),
  bubbles:flying.map(b=>({...screen(b.x,b.y),radius:b.size,age:b.u.age.value,...(winter?{freeze:b.u.growth.value,frozen:!!b.frozen}:{})})),
  returns:floaters.filter(f=>f.reply&&now>=f.born).length,
- dust:dust.length}),
+ dust:dust.length,...chronicleState()}),
+ // Persist now (normally throttled) and read back what a later visit will see.
+ save:()=>{remember();return writeMemory()},
+ memory:()=>encodeMemory(),
  // Re-render the same moving meshes from a closer, more frontal viewpoint.
  quay(on){quayView=on;captureTick=-1},
  // Inspect the resting geometry in the head's own frame. Keep the same

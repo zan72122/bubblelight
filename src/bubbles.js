@@ -145,6 +145,7 @@ function glass(radius){
  return {o,r:radius,u:o.material.uniforms}
 }
 function recycle(b){
+ if(b.bud){b.bud.removeFromParent();b.bud=null}
  if(b.fern){b.fern.removeFromParent();b.fern.material.dispose()}
  b.o.removeFromParent()
  const free=b.u.growth?icePool:pool
@@ -201,6 +202,7 @@ function release(b,dx=0,dy=0){
  if(!h||abs(h.sx-x)>173||abs(h.sy-y)>180)h=target(x,y)
  b.endX=h?.sx??R(242,501);b.endY=(h?.sy??700)-53
  b.phase=R(0,tau);b.offsetX=0;b.offsetY=0
+ if(skyMode&&!dx&&!dy)aimStar(b)
  flying.push(b)
  if(flying.length>32)recycle(flying.shift())
  return b
@@ -263,6 +265,8 @@ function pop(index=0){
  if(winter&&flying[index].frozen)return false
  let b=flying.splice(index,1)[0]
  let h=target(max(-67,b.x),b.y+35)
+ const star=!winter&&skyMode?starNear(b.x,b.y):null
+ if(star)h={sx:star.x,sy:star.y}
  b.burst=now
  ruptures.push(b)
  lastDelivery={x:b.x,y:b.y}
@@ -275,14 +279,15 @@ function pop(index=0){
    p.winter=true;p.shard=b.u.growth.value>.08&&rnd()<.7
    if(p.shard){p.size*=1.83;p.bead=false;p.dx*=1.55;p.dy*=1.55}
   }
- }else lightStreet(h,now+.82)
+ }else if(star)lightStar(star,now+.62)
+ else{lightStreet(h,now+.82);if(skyMode)winkStreet(h,now+.82)}
  return true
 }
 function reply(i,start){
  const arm=children[i]
  for(let j=0;j<7;j++){
   const born=start+j*.255
-  floaters.push({b:glass(R(6,13)),born,life:R(6,9),reply:true,arm})
+  floaters.push({b:glass(R(6,13)),born,life:R(6,9),reply:true,arm,gift:j===3})
  }
 }
 function animateChildren(){
@@ -401,7 +406,9 @@ function updateFilm(){
   if(!b.drag)drift(b,now)
   if(now-b.start>=b.life&&!b.drag){
    // The depleted film retracts into a small fan of droplets.
-   glitter(b.x,b.y,{sx:b.x,sy:b.y+52},18)
+   const star=skyMode?starNear(b.x,b.y,95):null
+   if(star)lightStar(star,now+.4)
+   glitter(b.x,b.y,star?{sx:star.x,sy:star.y}:{sx:b.x,sy:b.y+52},18)
    recycle(b);flying.splice(i,1)
    continue
   }

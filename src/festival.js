@@ -178,6 +178,7 @@ function createFestival(){
   if(!b||b.kind!=='collected'||join?.a===b||join?.b===b)return false
   if(b.r>=93&&above(b)){
    lastPop=now;range=b.r*4.53;climaxes++
+   memory.climaxes++;remember()
    fireworks.launch(b,range)
   }else fireworks.launch(b,b.r*1.91)
   popped++;lastDelivery={x:300-b.x,y:b.y};delightAt=now
@@ -360,7 +361,12 @@ function keepsakes(root,make,paint){
   return b
  })
  const charms=[]
- let received=0
+ // Letters received on earlier visits are already on the wall.
+ let received=memory.letters
+ for(let n=max(0,received-12);n<received;n++){
+  const x=491+(n%4-1.5)*38,y=214+Math.floor((n%12)/4)*31
+  charms.push({note:letter(),x,y,sx:x,sy:y,t:-100})
+ }
  function locate(note,x,y,z,k){
   const s=1-z/focal
   note.position.set(x*s,525+(y-525)*s,z);note.scale.setScalar(s*k)
@@ -368,6 +374,7 @@ function keepsakes(root,make,paint){
  function receive(b){
   b.sent=b.born;b.o.visible=b.note.visible=false;b.r=0
   const n=received++
+  memory.letters=received;remember()
   const note=charms.length<12?letter():charms.shift().note
   const x=491+(n%4-1.5)*38,y=214+Math.floor((n%12)/4)*31
   charms.push({note,x,y,sx:b.x,sy:b.y,t:now})

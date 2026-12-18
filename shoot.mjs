@@ -5,7 +5,12 @@ import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import assert from 'node:assert/strict'
 const require=createRequire(import.meta.url)
-const {chromium}=require(homedir()+'/workspace/wp-tools/node_modules/playwright')
+const {chromium}=(()=>{
+ // The original workstation keeps Playwright in ~/workspace/wp-tools. Fall back
+ // to a globally resolvable copy on other machines.
+ try{return require(homedir()+'/workspace/wp-tools/node_modules/playwright')}
+ catch{return require('playwright')}
+})()
 process.chdir(fileURLToPath(new URL('.',import.meta.url)))
 const env={...process.env}
 let dir
@@ -57,7 +62,27 @@ try{
    return {state:window.__akari.state(),data:image?canvas.toDataURL().split(',')[1]:null}
   }
  })
- await page.goto(new URL('dist/index.html',import.meta.url).href,{timeout:90000})
+ // Expansion trials that start from a remembered kingdom seed an empty
+ // localStorage, so a reload reads back what the game itself wrote.
+ const chronicle=['--memory','--complete','--chain'].includes(process.argv[2])
+ const seeded={'--complete':{v:1,n:361,lit:'f'.repeat(90)+'1',done:false,sky:0,starsLit:0,
+  flowers:3,lanterns:2,letters:2,climaxes:1,snow:[],visits:5}}[process.argv[2]]
+ if(seeded)await page.addInitScript(raw=>{
+  if(localStorage.getItem('akari-memory-v1')===null)localStorage.setItem('akari-memory-v1',raw)
+ },JSON.stringify(seeded))
+ // The memory trial plants a damaged save before the next load of this tab.
+ if(process.argv[2]==='--memory')await page.addInitScript(()=>{
+  const next=sessionStorage.getItem('akari-next')
+  if(next===null)return
+  sessionStorage.removeItem('akari-next')
+  const raw=JSON.parse(next)
+  // Storage that refuses every access, as some private modes do.
+  if(raw===null)for(const k of ['getItem','setItem','removeItem'])
+   Storage.prototype[k]=()=>{throw new DOMException('denied','SecurityError')}
+  else localStorage.setItem('akari-memory-v1',raw)
+ })
+ const url=new URL('dist/index.html',import.meta.url).href
+ await page.goto(url,{timeout:90000})
  const shot=async (sec,name)=>{
   const {state,data}=await page.evaluate(([s,n])=>drawAt(s,n),[sec,!!name])
   assert.equal(state.errorCount,0)
@@ -83,7 +108,8 @@ try{
  const quay=process.argv[2]==='--quay'
  const face=process.argv[2]==='--face'
  const restore=face&&process.argv.includes("--restore")
- let initial=await shot(0,fest?process.argv[2].slice(2)+'-start':snow?(process.argv[2]==='--winter'?'winter-start':process.argv[2].replace(/^--/,'')):restore?"study-restore":delivery||acting||quay||face?null:idle?'idle-start':process.argv[2]||'01-initial')
+ if(process.argv[2]==='--chain')assert(await page.evaluate(()=>goScene('winter')))
+ let initial=await shot(0,chronicle?process.argv[2].slice(2)+'-start':fest?process.argv[2].slice(2)+'-start':snow?(process.argv[2]==='--winter'?'winter-start':process.argv[2].replace(/^--/,'')):restore?"study-restore":delivery||acting||quay||face?null:idle?'idle-start':process.argv[2]||'01-initial')
  if(fest){
   const state=()=>page.evaluate(()=>__akari.state())
   const tap=async({x,y})=>{await input('down',x,y);await input('up',x,y)}
@@ -350,6 +376,152 @@ try{
   assert(answer.returns>0)
   assert.deepEqual(errors,[])
   await writeFile('shots/acting.json',JSON.stringify(states,null,2))
+ }
+ if(process.argv[2]==='--memory'){
+  // First visit: light a street and take the bud a child sends back.
+  assert(initial.memory.visits===1&&initial.memory.lit===0&&initial.flowers===0)
+  await input('down',501,428)
+  await shot(1.95)
+  await input('move',1015,640);await input('up',1015,640)
+  const flight=await shot(5.4)
+  const {x,y}=flight.bubbles.at(-1)
+  await input('down',x,y);await input('up',x,y)
+  let gift,t=6
+  for(;t<=13&&!gift;t+=.5)gift=(await shot(t)).gifts[0]
+  assert(gift)
+  await input('down',gift.x,gift.y);await input('up',gift.x,gift.y)
+  const lit=await shot(t+1.5,'memory-lit')
+  assert(lit.litHouses>0&&lit.memory.lit===lit.litHouses&&lit.memory.flowers===1&&lit.flowers===1)
+  assert(await page.evaluate(()=>__akari.save()))
+  // Next visit: the remembered windows return in a wave from the tower.
+  await page.reload({timeout:90000})
+  const back=await shot(0,'memory-return')
+  assert(back.memory.visits===2&&back.memory.lit===lit.litHouses&&back.litHouses===0&&back.flowers===1)
+  const wave=await shot(3.2,'memory-welcome')
+  assert(wave.litHouses>0)
+  const home=await shot(9,'memory-home')
+  assert(home.litHouses>=lit.litHouses&&!home.skyMode)
+  // Damaged, foreign or unreadable saves open as a first visit.
+  const saves=[['broken','{"v":1,"n":361,"lit":"ff'],
+   ['foreign',JSON.stringify({v:1,n:12,lit:'fff',done:true,sky:3,flowers:2.5})],
+   ['wrong',JSON.stringify({v:1,n:361,lit:'g'.repeat(91),done:'yes',sky:-4,starsLit:1e9,flowers:-1,
+    lanterns:'many',letters:{},climaxes:[],snow:[[1,2],[0,0,500,99,1],'x',null],visits:NaN})],
+   ['future',JSON.stringify({v:2,n:361,lit:'f'.repeat(90)+'1',done:true,sky:6})],
+   ['array','[1,2,3]'],['empty',''],['denied',null]]
+  for(const [name,raw] of saves){
+   await page.evaluate(v=>sessionStorage.setItem('akari-next',v),JSON.stringify(raw))
+   await page.reload({timeout:90000})
+   const first=await shot(0,name==='broken'?'memory-broken':null),m=first.memory
+   states['save-'+name]=m
+   assert(m.visits===1&&m.lit===0&&!m.done&&m.sky===0&&m.starsLit===0&&m.flowers===0&&m.lanterns===0&&
+    m.letters===0&&m.climaxes===0&&m.snow===0&&first.flowers===0&&first.litHouses===0,name)
+   const i=await page.evaluate(()=>__akari.blow(1500))
+   assert(await page.evaluate(i=>__akari.pop(i),i),name)
+   const later=await shot(2)
+   assert(later.popped===1&&!later.skyMode,name)
+   // The damaged value is replaced by a readable first visit.
+   if(raw!==null)assert.equal(JSON.parse(await page.evaluate(()=>localStorage.getItem('akari-memory-v1'))).visits,1,name)
+  }
+  assert.deepEqual(errors,[])
+  await writeFile('shots/memory.json',JSON.stringify(states,null,2))
+ }
+ if(process.argv[2]==='--complete'){
+  // The save holds every house, but the kingdom has not yet said thank you.
+  assert(initial.memory.lit===initial.totalHouses&&initial.litHouses===0&&!initial.memory.done)
+  assert(initial.flowers===3&&initial.lanterns.length===2&&initial.garlands===1)
+  const wave=await shot(4,'complete-welcome')
+  assert(wave.litHouses>0&&wave.litHouses<wave.totalHouses)
+  const thanks=await shot(10,'complete-thanks')
+  assert(thanks.litHouses===thanks.totalHouses&&thanks.celebrating&&thanks.memory.done&&!thanks.skyMode)
+  // The light leaves the highest spire and becomes the first star.
+  await shot(15)
+  const sky=await shot(16,'complete-sky')
+  assert(sky.skyMode&&sky.constellation===0&&sky.stars.length===7&&sky.stars.filter(s=>s.lit).length===1)
+  // A burst beside each socket lights it; the finished picture is kept at once.
+  let t=16
+  for(let i=1;i<7;i++){
+   const star=(await page.evaluate(()=>__akari.state())).stars[i]
+   assert(!star.lit)
+   const b=await page.evaluate(()=>{const i=__akari.blow(1500);return {i,...__akari.state().bubbles[i]}})
+   await input('down',b.x,b.y);await input('move',star.x,star.y+8);await input('up',star.x,star.y+8)
+   assert(await page.evaluate(i=>__akari.pop(i),b.i))
+   t+=.8
+   const after=await shot(t,i===3?'complete-stars':null)
+   assert(after.stars.length===0||after.stars[i].lit)
+  }
+  const finale=await shot(t+1.2,'complete-finale')
+  assert(finale.completed===1&&finale.memory.sky===1&&finale.memory.starsLit===0&&finale.stars.length===0)
+  // The next sockets fade in once the picture has had its moment.
+  await shot(t+7.5)
+  const next=await shot(t+8.5,'complete-next')
+  assert(next.constellation===1&&next.stars.length===6&&next.stars.every(s=>!s.lit))
+  // An unaimed breath now rises toward the next socket by itself.
+  await input('down',501,428)
+  await shot(t+10.45)
+  await input('up',501,428)
+  const start=(await page.evaluate(()=>__akari.state())).bubbles.at(-1)
+  await shot(t+11.5)
+  const rising=await shot(t+13.5,'complete-rising')
+  const ball=rising.bubbles.at(-1),goal=rising.stars[0]
+  assert(Math.hypot(ball.x-goal.x,ball.y-goal.y)<Math.hypot(start.x-goal.x,start.y-goal.y)*.75)
+  // The next visit opens the sky as soon as the remembered lights are back.
+  await page.reload({timeout:90000})
+  const again=await shot(0,'complete-return')
+  assert(again.memory.done&&again.memory.sky===1&&again.completed===1&&!again.skyMode)
+  await shot(9)
+  const night=await shot(10,'complete-again')
+  assert(night.skyMode&&!night.celebrating&&night.constellation===1&&night.stars.length===6)
+  assert.deepEqual(errors,[])
+  await writeFile('shots/complete.json',JSON.stringify(states,null,2))
+ }
+ if(process.argv[2]==='--chain'){
+  // Winter: frozen bubbles settle and one slides under the bridge.
+  assert.equal(initial.scene,'winter')
+  for(const [i,x,y] of [[0,680,776],[4,1026,585]]){
+   const b=initial.bubbles[i]
+   await input('down',b.x,b.y);await input('move',x,y);await input('up',x,y)
+  }
+  const town=await shot(18.5,'chain-snow')
+  assert(town.settled>=4&&town.throughBridge===1&&town.memory.lanterns===1&&town.memory.snow>=4)
+  // Evening: that bubble floats down the river as an ice lantern.
+  assert(await page.evaluate(()=>goScene('tower')))
+  const evening=await shot(19.5,'chain-lantern')
+  assert(evening.scene==='tower'&&evening.lanterns.length===1&&evening.lanterns[0].ready)
+  const l=evening.lanterns[0]
+  await input('down',l.x,l.y);await input('up',l.x,l.y)
+  const sent=await shot(20.3)
+  assert(!sent.lanterns[0].ready)
+  const glow=await shot(23,'chain-lantern-lit')
+  assert(glow.litHouses>evening.litHouses)
+  // Festival: a letter and the great burst become garlands over the river.
+  await input('down',70,722)
+  const fair=await shot(24,'chain-festival')
+  assert(fair.scene==='festival'&&fair.time===0)
+  const gift=fair.bubbles.find(b=>b.kind==='gift'&&b.visible)
+  assert(gift)
+  await input('down',gift.x,gift.y);await input('up',gift.x,gift.y)
+  const full=await shot(29)
+  const ready=full.bubbles.find(q=>q.ready)
+  assert(ready)
+  await input('down',ready.x,ready.y);await input('up',ready.x,ready.y)
+  const fire=await shot(29.7,'chain-fire')
+  assert(fire.climaxes===1&&fire.memory.climaxes===1&&fire.memory.letters===1)
+  await input('down',1075,117)
+  const garland=await shot(31,'chain-garland')
+  assert(garland.scene==='tower'&&garland.garlands===1&&garland.lanterns.length===1)
+  // The next visit keeps all of it.
+  assert(await page.evaluate(()=>__akari.save()))
+  await page.reload({timeout:90000})
+  const next=await shot(0,'chain-return')
+  assert(next.garlands===1&&next.lanterns.length===1&&next.memory.letters===1&&next.memory.snow===town.memory.snow)
+  assert(await page.evaluate(()=>goScene('winter')))
+  const snow=await shot(1,'chain-snow-return')
+  assert(snow.settled===town.memory.snow)
+  assert(await page.evaluate(()=>goScene('festival')))
+  const letters=await shot(2,'chain-letters')
+  assert(letters.decorations===1)
+  assert.deepEqual(errors,[])
+  await writeFile('shots/chain.json',JSON.stringify(states,null,2))
  }
  if(!process.argv[2]||process.argv[2].startsWith('study-')){
   await page.evaluate(()=>__akari.portrait(true))

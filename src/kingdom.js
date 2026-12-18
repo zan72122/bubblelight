@@ -580,7 +580,8 @@ const windowsMat=new T.ShaderMaterial({uniforms:townUniforms,
  fragmentShader:`uniform sampler2D lumen;varying vec3 paneCoord;uniform float tm,night;varying vec2 key;varying float depth;
  ${haze}
  void main(){
- float lit=key.x>509.5?(key.x<510.5?1.:.11+.89*night):texture2D(lumen,vec2((key.x+.5)/512.,.5)).r;
+ vec4 room=texture2D(lumen,vec2((key.x+.5)/512.,.5));
+ float lit=key.x>509.5?(key.x<510.5?1.:.11+.89*night):room.r*(1.+2.6*room.g);
  if(festival>.5)lit=(key.x>509.5?lit:max(lit,.105+.36*step(.52,fract(key.x*.732))))*(1.+2.5*cheer)+cheer*.85;
  if(winter>.5&&key.x<509.5)lit=step(.63,fract(key.x*.789+key.y*.43))*.91;
  float energy=(1.+.089*sin(key.y*86.+tm*4.+key.x))*lit*key.y;

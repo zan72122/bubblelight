@@ -314,7 +314,9 @@ function goScene(name){
   }
   }
  }
+ if(winter&&!cached)restoreSnow()
  for(const b of [...resting,...sliding])b.o.visible=winter
  captureTick=-1;last=null;sample=frames=fps=0;clockU.value=now
+ chronicleScene()
  return true
 }
