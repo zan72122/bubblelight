@@ -110,7 +110,7 @@ const roof=masonry(0x435577,2),tile=masonry(0x744953,2),wood=masonry(0x482e2b,0)
 const patina=masonry(0x486272,2),slate=masonry(0x393c60,2),awning=masonry(0x914938,0)
 const street=group(town), panes=[], chimneys=[], ridges=[]
 const sage=masonry(0x648260,0),linen=masonry(0xd1a67a,0),clay=masonry(0xb75d3e,0)
-const houseState=homes.map(([x,d,w,b,h,r,angle,base],id)=>({x,d,w,b,h,r,base,yaw:angle*PI/180,id,level:0,ignite:Infinity}))
+const houseState=homes.map(([x,d,w,b,h,r,angle,base],id)=>({x,d,w,b,h,r,base,yaw:angle*PI/180,id,level:0,ignite:Infinity,on:false,hue:0,paintAt:Infinity}))
 function pane(x,y,z,w,h,b,id,lum=1){panes.push([x,y,z,w,h,b,id,lum])}
 function lamp(x,y,z,r=1){
  const wick=.54+.46*sin(x*.581+z*.116)**2
@@ -579,10 +579,21 @@ const windowsMat=new T.ShaderMaterial({uniforms:townUniforms,
  void main(){paneCoord=position;key=home;vec4 p=instanceMatrix*vec4(position,1.);depth=-p.z;gl_Position=projectionMatrix*modelViewMatrix*p;}`,
  fragmentShader:`uniform sampler2D lumen;varying vec3 paneCoord;uniform float tm,night;varying vec2 key;varying float depth;
  ${haze}
+ vec3 paneTint(float h,float wick){
+  if(h<.5)return mix(vec3(3.25,.59,.072),vec3(4.37,2.38,.96),wick);
+  if(h<1.5)return mix(vec3(3.3,.3,.95),vec3(4.4,1.7,2.55),wick);
+  if(h<2.5)return mix(vec3(.27,1.02,3.6),vec3(1.45,2.75,4.5),wick);
+  if(h<3.5)return mix(vec3(.2,2.5,.82),vec3(1.55,4.1,2.15),wick);
+  if(h<4.5)return mix(vec3(1.5,.47,3.7),vec3(3.05,1.85,4.5),wick);
+  if(h<5.5)return mix(vec3(3.,2.15,.08),vec3(4.3,3.85,1.05),wick);
+  return mix(vec3(2.,2.55,3.3),vec3(3.9,4.2,4.5),wick);
+ }
  void main(){
- float lit=key.x>509.5?(key.x<510.5?1.:.11+.89*night):texture2D(lumen,vec2((key.x+.5)/512.,.5)).r;
+ vec4 house=key.x>509.5?vec4(0.):texture2D(lumen,vec2((key.x+.5)/512.,.5));
+ float lit=key.x>509.5?(key.x<510.5?1.:.11+.89*night):house.r;
  if(festival>.5)lit=(key.x>509.5?lit:max(lit,.105+.36*step(.52,fract(key.x*.732))))*(1.+2.5*cheer)+cheer*.85;
- if(winter>.5&&key.x<509.5)lit=step(.63,fract(key.x*.789+key.y*.43))*.91;
+ else lit*=1.+1.25*cheer;
+ if(winter>.5&&key.x<509.5)lit=max(step(.63,fract(key.x*.789+key.y*.43))*.91,.84*house.r);
  float energy=(1.+.089*sin(key.y*86.+tm*4.+key.x))*lit*key.y;
  float wick=fract(key.y*73.2+key.x*14.039);
  energy*=mix(1.,.46,smoothstep(620.,2900.,depth));
@@ -609,7 +620,8 @@ const windowsMat=new T.ShaderMaterial({uniforms:townUniforms,
   energy*=mix(room,distant,smoothstep(844.,1740.,depth));
  }
  if(winter>.5)energy*=key.x>509.5?.54:1.94;
- gl_FragColor=vec4(mist(vec3(.002,.004,.009)+mix(vec3(3.25,.59,.072),vec3(4.37,2.38,.96),wick)*energy,depth),1.);}`})
+ vec3 pane=mix(paneTint(house.b*255.,wick),paneTint(house.g*255.,wick),house.a);
+ gl_FragColor=vec4(mist(vec3(.002,.004,.009)+pane*energy,depth),1.);}`})
 const windows=new T.InstancedMesh(cube.clone(),windowsMat,panes.length),keys=[]
 panes.forEach(([x,y,z,w,h,b,id,e,yaw=0],i)=>{
  windows.setMatrixAt(i,new T.Matrix4().makeRotationY(yaw).scale(V(w,h,b)).setPosition(x,y,z));keys.push(id,e)

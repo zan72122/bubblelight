@@ -252,6 +252,90 @@ function resize(){
 resize();addEventListener('resize',resize)
 function render(){renderer.setRenderTarget(hdr);renderer.render(scene,camera);for(let f of filters)f()}
 
+// Durable progress. Each field is checked on the way in; anything that can
+// not be read leaves the game exactly as it is on a first visit.
+const SAVE_KEY='akari-save-v1',charmSeasons=['tower','winter','festival']
+// Deliveries, landings or festival showers needed before each keepsake.
+const charmSteps=[1,3,7,13,21,31]
+// 0 amber, then one colour for each completed night; 7 paints a rainbow.
+const tintRGB=[[1,.373,.046],[1,.27,.52],[.2,.55,1],[.22,1,.5],[.6,.36,1],[1,.84,.13],[.78,.9,1]]
+function freshProgress(){
+ return {lit:[],hue:new Uint8Array(homes.length),nights:0,done:false,pick:0,
+  charms:{tower:[],winter:[],festival:[]},deeds:{tower:0,winter:0,festival:0},
+  ice:[],bridge:0,letters:0,climaxes:0,merges:0,pops:0}
+}
+function parseProgress(raw){
+ const p=freshProgress()
+ if(typeof raw!=='string'||!raw)return p
+ const d=JSON.parse(raw)
+ if(!d||typeof d!=='object'||Array.isArray(d)||d.v!==1)return p
+ const int=(x,hi=1e6)=>Number.isFinite(x)?min(hi,max(0,Math.floor(x))):0
+ const n=homes.length
+ if(Array.isArray(d.lit))p.lit=[...new Set(d.lit.filter(i=>Number.isInteger(i)&&i>=0&&i<n))]
+ if(typeof d.hue==='string'&&d.hue.length===n&&/^[0-6]+$/.test(d.hue))for(let i=0;i<n;i++)p.hue[i]=+d.hue[i]
+ p.nights=int(d.nights,9999)
+ p.done=d.done===true&&p.lit.length===n
+ p.pick=int(d.pick,7)
+ if(p.pick>min(7,p.nights))p.pick=0
+ for(const s of charmSeasons){
+  const list=d.charms?.[s]
+  if(Array.isArray(list))p.charms[s]=[...new Set(list.filter(i=>Number.isInteger(i)&&i>=0&&i<charmSteps.length))]
+  p.deeds[s]=int(d.deeds?.[s])
+ }
+ if(Array.isArray(d.ice))for(const b of d.ice.slice(-60)){
+  if(!Array.isArray(b))continue
+  const [x,y,depth,r,roof]=b
+  if([x,y,depth,r].every(Number.isFinite)&&abs(x)<2400&&y>-10&&y<500&&depth>400&&depth<2400&&r>=2&&r<=13)
+   p.ice.push([x,y,depth,r,roof?1:0])
+ }
+ for(const k of ['bridge','letters','climaxes','merges','pops'])p[k]=int(d[k])
+ return p
+}
+let saveBroken=false
+function readProgress(){
+ try{return parseProgress(localStorage.getItem(SAVE_KEY))}
+ catch(e){saveBroken=true;return freshProgress()}
+}
+if(location.hash==='#reset')try{localStorage.removeItem(SAVE_KEY)}catch(e){}
+const progress=readProgress()
+let nights=progress.nights,nightDone=progress.done,pickedHue=progress.pick
+// The evening can start again without reloading the page.
+let duskAt=0,waveAt=15,rewindAt=-100,rewindFrom=1
+let saveDirty=false,saveClock=0
+function persist(){saveDirty=true}
+function snapshot(){
+ return {v:1,lit:houseState.filter(h=>isFinite(h.ignite)).map(h=>h.id),hue:houseState.map(h=>h.hue).join(''),
+  nights,done:nightDone,pick:pickedHue,charms:progress.charms,deeds:progress.deeds,
+  // Until the winter morning has been visited the stored snow is still the truth.
+  ice:iceRestored?resting.map(b=>[+b.site.x.toFixed(1),+b.site.y.toFixed(1),+b.site.d.toFixed(1),+b.site.r.toFixed(2),b.site.roof?1:0]):progress.ice,
+  bridge:progress.bridge,letters:progress.letters,climaxes:progress.climaxes,merges:progress.merges,pops:progress.pops}
+}
+function flushSave(){
+ saveDirty=false;saveClock=Date.now()
+ try{
+  const text=JSON.stringify(snapshot())
+  localStorage.setItem(SAVE_KEY,text)
+  return text
+ }catch(e){return null}
+}
+// Writes are batched; a closing tab still stores the last delivery.
+function autosave(){if(saveDirty&&Date.now()-saveClock>1200)flushSave()}
+addEventListener('pagehide',()=>{if(saveDirty)flushSave()})
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&saveDirty)flushSave()})
+// A separate generator keeps new effects from disturbing the bubble paths.
+let seed2=771203
+const rnd2=()=>((seed2=Math.imul(1664525,seed2)+1013904223>>>0)/4294967296),R2=(a,b)=>a+(b-a)*rnd2()
+function tintBubble(b,hue=0){
+ b.hue=hue
+ b.u.tint.value.set(...tintRGB[hue>6?1:hue])
+}
+const nextCharm=s=>charmSteps.findIndex((_,i)=>!progress.charms[s].includes(i))
+// The index of a keepsake that has been earned but not yet received.
+function charmDue(s){
+ const i=nextCharm(s)
+ return i>=0&&progress.deeds[s]>=charmSteps[progress.charms[s].length]?i:-1
+}
+
 // Local portrait coordinates run downward. The head and wand share the breathing rig.
 const body=group(art,-322,284,0)
 const head=group(body)
@@ -2371,7 +2455,7 @@ const roof=masonry(0x435577,2),tile=masonry(0x744953,2),wood=masonry(0x482e2b,0)
 const patina=masonry(0x486272,2),slate=masonry(0x393c60,2),awning=masonry(0x914938,0)
 const street=group(town), panes=[], chimneys=[], ridges=[]
 const sage=masonry(0x648260,0),linen=masonry(0xd1a67a,0),clay=masonry(0xb75d3e,0)
-const houseState=homes.map(([x,d,w,b,h,r,angle,base],id)=>({x,d,w,b,h,r,base,yaw:angle*PI/180,id,level:0,ignite:Infinity}))
+const houseState=homes.map(([x,d,w,b,h,r,angle,base],id)=>({x,d,w,b,h,r,base,yaw:angle*PI/180,id,level:0,ignite:Infinity,on:false,hue:0,paintAt:Infinity}))
 function pane(x,y,z,w,h,b,id,lum=1){panes.push([x,y,z,w,h,b,id,lum])}
 function lamp(x,y,z,r=1){
  const wick=.54+.46*sin(x*.581+z*.116)**2
@@ -2840,10 +2924,21 @@ const windowsMat=new T.ShaderMaterial({uniforms:townUniforms,
  void main(){paneCoord=position;key=home;vec4 p=instanceMatrix*vec4(position,1.);depth=-p.z;gl_Position=projectionMatrix*modelViewMatrix*p;}`,
  fragmentShader:`uniform sampler2D lumen;varying vec3 paneCoord;uniform float tm,night;varying vec2 key;varying float depth;
  ${haze}
+ vec3 paneTint(float h,float wick){
+  if(h<.5)return mix(vec3(3.25,.59,.072),vec3(4.37,2.38,.96),wick);
+  if(h<1.5)return mix(vec3(3.3,.3,.95),vec3(4.4,1.7,2.55),wick);
+  if(h<2.5)return mix(vec3(.27,1.02,3.6),vec3(1.45,2.75,4.5),wick);
+  if(h<3.5)return mix(vec3(.2,2.5,.82),vec3(1.55,4.1,2.15),wick);
+  if(h<4.5)return mix(vec3(1.5,.47,3.7),vec3(3.05,1.85,4.5),wick);
+  if(h<5.5)return mix(vec3(3.,2.15,.08),vec3(4.3,3.85,1.05),wick);
+  return mix(vec3(2.,2.55,3.3),vec3(3.9,4.2,4.5),wick);
+ }
  void main(){
- float lit=key.x>509.5?(key.x<510.5?1.:.11+.89*night):texture2D(lumen,vec2((key.x+.5)/512.,.5)).r;
+ vec4 house=key.x>509.5?vec4(0.):texture2D(lumen,vec2((key.x+.5)/512.,.5));
+ float lit=key.x>509.5?(key.x<510.5?1.:.11+.89*night):house.r;
  if(festival>.5)lit=(key.x>509.5?lit:max(lit,.105+.36*step(.52,fract(key.x*.732))))*(1.+2.5*cheer)+cheer*.85;
- if(winter>.5&&key.x<509.5)lit=step(.63,fract(key.x*.789+key.y*.43))*.91;
+ else lit*=1.+1.25*cheer;
+ if(winter>.5&&key.x<509.5)lit=max(step(.63,fract(key.x*.789+key.y*.43))*.91,.84*house.r);
  float energy=(1.+.089*sin(key.y*86.+tm*4.+key.x))*lit*key.y;
  float wick=fract(key.y*73.2+key.x*14.039);
  energy*=mix(1.,.46,smoothstep(620.,2900.,depth));
@@ -2870,7 +2965,8 @@ const windowsMat=new T.ShaderMaterial({uniforms:townUniforms,
   energy*=mix(room,distant,smoothstep(844.,1740.,depth));
  }
  if(winter>.5)energy*=key.x>509.5?.54:1.94;
- gl_FragColor=vec4(mist(vec3(.002,.004,.009)+mix(vec3(3.25,.59,.072),vec3(4.37,2.38,.96),wick)*energy,depth),1.);}`})
+ vec3 pane=mix(paneTint(house.b*255.,wick),paneTint(house.g*255.,wick),house.a);
+ gl_FragColor=vec4(mist(vec3(.002,.004,.009)+pane*energy,depth),1.);}`})
 const windows=new T.InstancedMesh(cube.clone(),windowsMat,panes.length),keys=[]
 panes.forEach(([x,y,z,w,h,b,id,e,yaw=0],i)=>{
  windows.setMatrixAt(i,new T.Matrix4().makeRotationY(yaw).scale(V(w,h,b)).setPosition(x,y,z));keys.push(id,e)
@@ -3327,7 +3423,7 @@ const filmShader={
  upperLamp=(viewMatrix*vec4(-554.,267.,99.,1.)).xyz-v.xyz;
  lowerLamp=(viewMatrix*vec4(-508.,-296.,344.,1.)).xyz-v.xyz;
  pos=v.xyz;n=normalMatrix*normal;gl_Position=projectionMatrix*v;}`,
- fragmentShader:`varying vec3 n,pos,upperLamp,lowerLamp,local;uniform float tm,age,energy,seed,night,tear;uniform sampler2D panorama;
+ fragmentShader:`varying vec3 n,pos,upperLamp,lowerLamp,local;uniform float tm,age,energy,seed,night,tear;uniform sampler2D panorama;uniform vec3 tint;
  ${noiseGL}
  float sq(float x){return x*x;}
  float spark(vec3 v,vec3 p,float power){return pow(clamp(dot(v,normalize(p)),0.,1.),power);}
@@ -3376,7 +3472,7 @@ const filmShader={
  vec2 cell=vec2(atan(r.x,r.z)*8.,r.y*17.);
  float lights=pow(hash(floor(cell)+seed),9.)*exp(-dot(fract(cell)-.5,fract(cell)-.5)*31.)*(1.-smoothstep(.0,.55,abs(r.y+.14)));
  float sparks=pow(noise(st*19.+tm*.41),27.);
- vec3 amber=vec3(1.,.373,.046);
+ vec3 amber=tint;
  vec2 streetUV=vec2(.695+.084*east+.207*r.x,.439+.397*r.y-.067*V.y);
  vec3 city=texture2D(panorama,streetUV).rgb;
  float vein=noise(17.*r.xy+tm*.17)+.37*noise(39.*r.xy-tm*.27);
@@ -3419,7 +3515,7 @@ let releaseBreath=0,held=null,popped=0,litHouses=0,now=0,lastReturn=-1,firstWave
 function glass(radius){
  let o=(winter?icePool:pool).pop()
  if(!o){
-  let uniforms={panorama,tear:{value:0},tm:clockU,night:nightU,age:{value:0},energy:{value:0},seed:{value:0}}
+  let uniforms={panorama,tear:{value:0},tm:clockU,night:nightU,age:{value:0},energy:{value:0},seed:{value:0},tint:{value:V(...tintRGB[0])}}
   const options={...filmShader,uniforms}
   if(winter){
    uniforms.growth={value:0}
@@ -3437,7 +3533,8 @@ function glass(radius){
  o.visible=false
  o.geometry=radius>0&&radius<22?smallFilm:filmGeometry
  o.material.uniforms.seed.value=R(0,30)
- return {o,r:radius,u:o.material.uniforms}
+ o.material.uniforms.tint.value.set(...tintRGB[0])
+ return {o,r:radius,u:o.material.uniforms,hue:0}
 }
 function recycle(b){
  if(b.fern){b.fern.removeFromParent();b.fern.material.dispose()}
@@ -3484,6 +3581,7 @@ function inflate(b,ms){
 }
 function release(b,dx=0,dy=0){
  releaseBreath=b===held?smooth((now-b.down)*3):0
+ if(b===held)b.mine=true
  releasedPressure=b===held?releaseBreath*fillCheek(now-b.down):0
  exhaleEnd=now
  lastDelivery=null
@@ -3502,6 +3600,8 @@ function release(b,dx=0,dy=0){
 }
 function blow(ms=740){
  let b=glass(0)
+ b.mine=true
+ if(!winter)tintBubble(b,pickedHue)
  inflate(b,max(0,Number(ms)||0))
  release(b)
  return flying.length-1
@@ -3570,7 +3670,7 @@ function pop(index=0){
    p.winter=true;p.shard=b.u.growth.value>.08&&rnd()<.7
    if(p.shard){p.size*=1.83;p.bead=false;p.dx*=1.55;p.dy*=1.55}
   }
- }else lightStreet(h,now+.82)
+ }else{lightStreet(h,now+.82);delivered(b,h)}
  return true
 }
 function reply(i,start){
@@ -3579,6 +3679,7 @@ function reply(i,start){
   const born=start+j*.255
   floaters.push({b:glass(R(6,13)),born,life:R(6,9),reply:true,arm})
  }
+ if(!festival)offerGift(arm,start)
 }
 function animateChildren(){
  const round=Math.floor((now-4.5)/10.5),start=4.5+round*10.5
@@ -3617,17 +3718,41 @@ function animateChildren(){
 }
 function updateTown(){
  let dirty=false
- for(let h of houseState)if(h.ignite<=now&&h.level<1){
-  if(!h.level)litHouses++
-  h.level=max(.001,smooth((now-h.ignite)/.69))
-  litData[h.id*4]=Math.round(h.level*255)
-  dirty=true
+ let repaint=false
+ for(let h of houseState){
+  const k=h.id*4
+  if(h.ignite<=now&&h.level<1){
+   if(!h.on){h.on=true;h.fade=undefined;litHouses++;persist()}
+   h.level=max(.001,smooth((now-h.ignite)/.69))
+   litData[k]=Math.round(h.level*255)
+   dirty=true
+  }else if(h.fade<=now&&!h.on){
+   // Lights that rise into the sky at the end of a night.
+   h.level=min(h.level,1-smooth((now-h.fade)/.7))
+   if(!h.level)h.fade=undefined
+   litData[k]=Math.round(h.level*255)
+   dirty=true
+  }
+  if(h.paintAt<=now){
+   if(h.paintHue!==h.hue){
+    litData[k+2]=h.hue;litData[k+1]=h.hue=h.paintHue;litData[k+3]=0
+    h.blendAt=h.paintAt;persist()
+   }
+   h.paintAt=Infinity
+  }
+  if(h.blendAt!==undefined){
+   const a=smooth((now-h.blendAt)/.8)
+   litData[k+3]=Math.round(a*255);repaint=true
+   if(a>=1)h.blendAt=undefined
+  }
  }
- if(dirty){houseLights.needsUpdate=true;poolUpdate();reflectUpdate()}
- if(!firstWave&&now>=15){
+ if(dirty){poolUpdate();reflectUpdate()}
+ if(dirty||repaint)houseLights.needsUpdate=true
+ if(litHouses===houseState.length&&!nightDone)completeNight()
+ if(!firstWave&&now>=waveAt){
   firstWave=true
   const h=target(463,626,true)
-  if(h){glitter(422,489,h,54);lightStreet(h,15.8)}
+  if(h){glitter(422,489,h,54);lightStreet(h,waveAt+.8)}
  }
  animateChildren()
  updateStreetAnimation()
@@ -3903,6 +4028,8 @@ function landIce(b){
   resting.push(b)
   if(resting.length>60)recycle(resting.shift())
  }
+ if(b.mine){progress.deeds.winter++;winterGift(s)}
+ persist()
  b.o.geometry=smallFilm
  b.fern.geometry=fernShell(3)
 }
@@ -3962,7 +4089,8 @@ function updateIce(){
   b.o.rotation.x=distance/s.r
   ground(b)
   if(s.d>s.bridge+30){
-   throughBridge++;sliding.splice(sliding.indexOf(b),1);recycle(b)
+   throughBridge++;progress.bridge++;persist()
+   sliding.splice(sliding.indexOf(b),1);recycle(b)
   }
  }
  if(moving||sliding.length||latest!==resting.at(-1))contactShadows()
@@ -4273,7 +4401,8 @@ function goScene(name){
  const previous=festival?'festival':winter?'winter':'tower'
  if(name===previous)return true
  if(pointer)end({pointerId:pointer.id},true)
- window.__akari.portrait(false);quayView=false
+ dropGifts();cheerU.value=0
+ window.__akari.portrait(false);quayView=false;zoomView=null
  const save={now,seed,popped,exhaleEnd,releaseBreath,releasedPressure,lastDelivery,delightAt,
   flying:flying.splice(0),ruptures:ruptures.splice(0),floaters:floaters.splice(0),dust:dust.splice(0)}
  for(const b of [...save.flying,...save.ruptures,...save.floaters.map(f=>f.b)])b.o.visible=false
@@ -4291,6 +4420,7 @@ function goScene(name){
   flying.push(...cached.flying);ruptures.push(...cached.ruptures);floaters.push(...cached.floaters);dust.push(...cached.dust)
   for(const b of [...flying,...ruptures])b.o.visible=true
  }else{
+  if(winter&&!iceRestored)restoreIce()
   now=0;seed=9081;popped=0;exhaleEnd=delightAt=-10
   releaseBreath=releasedPressure=0;lastDelivery=null
   if(winter){
@@ -4759,7 +4889,7 @@ function joinedFilm(){
  }}
 }
 function festivalFilm(p){
- const uniforms={panorama,tm:clockU,night:nightU,tear:{value:0},seed:{value:R(0,30)},energy:{value:0},age:{value:0},radiance:{value:0}}
+ const uniforms={panorama,tm:clockU,night:nightU,tear:{value:0},seed:{value:R(0,30)},energy:{value:0},age:{value:0},radiance:{value:0},tint:{value:V(...tintRGB[0])}}
  const shader=new T.ShaderMaterial({...filmShader,uniforms,
   fragmentShader:'uniform float radiance;\n'+filmShader.fragmentShader
    .replace('vec2(.695+.084*east','vec2(.293+.084*east')
@@ -4778,7 +4908,7 @@ function festivalFilm(p){
 }
 
 function createFestival(){
- const root=group(art),scenery=festivalScenery(root),ribbon=procession(root)
+ const root=festivalStage=group(art),scenery=festivalScenery(root),ribbon=procession(root)
  const balloons=[],reserve=[],bursts=[],junction=joinedFilm()
  const homeX=-146,homeY=222
  let previous=0,merges=0,collected=0,climaxes=0,join=null,lastPop=-100,range=0,again=0
@@ -4853,6 +4983,7 @@ function createFestival(){
   if(!b||b.kind!=='collected'||join?.a===b||join?.b===b)return false
   if(b.r>=93&&above(b)){
    lastPop=now;range=b.r*4.53;climaxes++
+   progress.climaxes++;progress.deeds.festival++;persist()
    fireworks.launch(b,range)
   }else fireworks.launch(b,b.r*1.91)
   popped++;lastDelivery={x:300-b.x,y:b.y};delightAt=now
@@ -4867,7 +4998,7 @@ function createFestival(){
     const {a,b,r}=join
     remove(b);a.o.geometry=filmGeometry
     a.r=r;send(a,t)
-    join=null;merges++
+    join=null;merges++;progress.merges++;persist()
     list=list.filter(item=>item!==b)
    }
   }
@@ -4920,6 +5051,7 @@ function createFestival(){
   if(hit?.kind==='gift'){gifts.receive(hit);return null}
   if(hit===join?.a&&join)return null
   if(hit){hit.drag=true;return {...p,id,hit}}
+  if(mobiles.festival?.touch(p))return null
   if(p.x>180&&p.x<596&&p.y>194&&p.y<702){
    held=make(0,0,0,'held');held.down=now;inflate(held,0)
    return {...p,id}
@@ -4955,7 +5087,7 @@ function createFestival(){
   }
  }
  function state(){
-  return {scene:'festival',fps,errorCount,airborne:balloons.length,popped,litHouses,totalHouses:homes.length,
+  return {scene:'festival',...treasureState(),fps,errorCount,airborne:balloons.length,popped,litHouses,totalHouses:homes.length,
    princess:{hairStrands},holding:held?.r||0,time:+now.toFixed(2),merges,merging:!!join,collected,climaxes,
    decorations:gifts.received(),returns:gifts.returns(),range,cheer:cheerU.value,dust:fireworks.count(),rising:ribbon.paths.filter(b=>b.r>0).length,
    bubbles:balloons.map(b=>({...screen(b.x,b.y),radius:b.r,kind:b.kind,
@@ -5031,18 +5163,31 @@ function keepsakes(root,make,paint){
  }
  const mail=Array.from({length:3},(_,i)=>{
   const b=make(0,0,0,'gift')
-  b.note=letter();b.child=i;b.sent=-1e5
+  b.note=b.letter=letter();b.child=i;b.sent=-1e5
   return b
  })
  const charms=[]
- let received=0
+ let received=progress.letters
+ for(let n=max(0,received-12);n<received;n++){
+  const x=491+(n%4-1.5)*38,y=214+Math.floor((n%12)/4)*31
+  charms.push({note:letter(),x,y,sx:x,sy:y,t:-10})
+ }
  function locate(note,x,y,z,k){
   const s=1-z/focal
   note.position.set(x*s,525+(y-525)*s,z);note.scale.setScalar(s*k)
  }
  function receive(b){
-  b.sent=b.born;b.o.visible=b.note.visible=false;b.r=0
+  b.sent=b.born;b.o.visible=b.note.visible=false
+  if(b.gift!==undefined){
+   // A keepsake goes to the mobile instead of the wall.
+   collectCharm('festival',b.gift,b.x,b.y,241,b.r*.55)
+   b.note=b.letter;b.gift=undefined;b.r=0
+   lastDelivery={x:360,y:b.y}
+   return
+  }
+  b.r=0
   const n=received++
+  progress.letters=received;persist()
   const note=charms.length<12?letter():charms.shift().note
   const x=491+(n%4-1.5)*38,y=214+Math.floor((n%12)/4)*31
   charms.push({note,x,y,sx:b.x,sy:b.y,t:now})
@@ -5052,6 +5197,16 @@ function keepsakes(root,make,paint){
   for(const b of mail){
    const start=4.5+10.5*b.child,t=now-start
    b.born=start+31.5*Math.floor(t/31.5)
+   if(b.seen!==b.born){
+    // Each new bubble carries a letter, or a keepsake that has been earned.
+    b.seen=b.born
+    if(b.gift!==undefined){b.note.visible=false;b.note=b.letter;b.gift=undefined}
+    const id=charmDue('festival')
+    if(id>=0&&!mail.some(q=>q.gift!==undefined)){
+     b.gift=id;b.note.visible=false
+     b.note=charmModel('festival',id);root.add(b.note)
+    }
+   }
    const age=now-b.born
    b.note.visible=b.o.visible=age<9.5&&b.sent!==b.born
    if(!b.o.visible){b.r=0;continue}
@@ -5061,6 +5216,11 @@ function keepsakes(root,make,paint){
    b.y=mix(origin.y,349,u)-71*sin(PI*age/9.5)
    b.r=(4+35*smooth(age/1.9))*(1-smooth((age-8.65)/.85))
    paint(b,b.r,241)
+   if(b.gift!==undefined){
+    locateCharm(b.note,b.x,b.y,241,b.r*.55)
+    b.note.rotation.set(.16*sin(age*1.3),age*1.15,.12*sin(age*1.7))
+    continue
+   }
    locate(b.note,b.x,b.y,241,b.r/39)
    b.note.rotation.set(.18*sin(age*1.4),.42*cos(age*1.21),.18*sin(age*1.8))
   }
@@ -5074,8 +5234,578 @@ function keepsakes(root,make,paint){
  return {update,receive,received:()=>received,returns:()=>mail.filter(b=>b.o.visible).length}
 }
 
+// What the kingdom remembers between visits: repeated nights, their stars
+// and colours, keepsakes on a mobile, and traces left by the other seasons.
+// Every element below is a depth-tested solid.
+const calm=fn=>{const s=seed,out=fn();seed=s;return out}
+// A layer at depth z whose children use gameplay coordinates and sizes.
+function overlay(parent,z){
+ const s=(focal-z)/focal,g=group(parent,0,525*(1-s),z)
+ g.scale.setScalar(s)
+ return g
+}
+function locateCharm(o,x,y,z,k){
+ const s=1-z/focal
+ o.position.set(x*s,525+(y-525)*s,z);o.scale.set(s*k,-s*k,s*k)
+}
+const sceneName=()=>festival?'festival':winter?'winter':'tower'
+
+// Windows that were lit, and the colours each house remembers.
+for(const id of progress.lit){
+ const h=houseState[id]
+ h.ignite=-1e6;h.level=1;h.on=true;litData[id*4]=255
+}
+litHouses=progress.lit.length
+for(const h of houseState){
+ const k=h.id*4
+ h.hue=litData[k+1]=litData[k+2]=progress.hue[h.id];litData[k+3]=255
+}
+houseLights.needsUpdate=true
+if(litHouses){poolUpdate();reflectUpdate()}
+
+// ---- solid shapes shared by the stars and the keepsakes ----
+function starShape(n,inner){
+ const s=new T.Shape()
+ for(let i=0;i<2*n;i++){
+  const a=PI/2+i*PI/n,r=i%2?inner:1
+  s[i?'lineTo':'moveTo'](r*cos(a),r*sin(a))
+ }
+ s.closePath()
+ return s
+}
+function puffy(shape,depth,bevel,k=1){
+ const g=new T.ExtrudeGeometry(shape,{depth,bevelEnabled:true,bevelThickness:bevel,bevelSize:bevel*.8,bevelSegments:4,curveSegments:14})
+ g.translate(0,0,-depth/2);g.scale(k,k,k)
+ return g
+}
+const lathe=(rows,n=24)=>new T.LatheGeometry(rows.map(([x,y])=>new T.Vector2(x,y)),n)
+const glowMat=(c,e=.42,rough=.45,metal=.04)=>mat(c,rough,metal,{emissive:c,emissiveIntensity:e})
+
+// ---- the night sky: one star for each completed night, and the moon ----
+const skyFar=overlay(art,-11000)
+const starGeo=puffy(starShape(5,.49),.34,.2,.8)
+const starMats=tintRGB.map(([r,g,b])=>new T.MeshStandardMaterial({color:new T.Color(r,g,b),emissive:new T.Color(r,g,b),emissiveIntensity:2.3,roughness:.38}))
+starMats[7]=new T.MeshStandardMaterial({color:0xffffff,emissive:0xffffff,emissiveIntensity:2.6,roughness:.3})
+// The first seven stars draw a crown over the castle: the base, the two
+// outer points, the two dips, and the jewel at the centre last.
+const crownSlots=[[305,168],[575,168],[298,84],[582,84],[368,128],[512,128],[440,50]]
+const nightStars=[]
+function addStar(k,fresh){
+ if(k>31)return
+ let x,y,size=13,hue=1+(k-1)%7
+ if(k<=7)[x,y]=crownSlots[k-1]
+ else{
+  // Later nights scatter smaller stars over the hills.
+  const u=(k*.618034)%1,v=(k*.754878)%1
+  ;[x,y]=k%4===0?[606+88*u,236-70*v]:[-150+410*u,176+58*v]
+  size=6.5+2.5*v
+ }
+ const o=mesh(skyFar,starGeo,starMats[hue],x,y,0)
+ o.visible=!fresh
+ nightStars.push({o,x,y,size,hue,k,born:fresh?now:-100})
+}
+for(let k=1;k<=nights;k++)addStar(k,false)
+const crownPath=[0,2,4,6,5,3,1,0].map(i=>[...crownSlots[i],0])
+const crownLine=group(skyFar),crownGlow=basic(C(0xffd27a).multiplyScalar(1.3))
+for(let i=0;i<7;i++)tube(crownLine,crownGlow,[crownPath[i],crownPath[i+1]],1.4,2,5)
+batch(crownLine)
+crownLine.visible=false
+const moonU={tm:clockU,wake:{value:0}}
+const moonBall=mesh(skyFar,filmGeometry,new T.ShaderMaterial({uniforms:moonU,
+ vertexShader:`varying vec3 n;void main(){n=normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+ fragmentShader:`varying vec3 n;uniform float wake,tm;
+ ${noiseGL}
+ void main(){
+  vec3 N=normalize(n);
+  // Local Y runs down the screen. A thin crescent fills out when the moon wakes.
+  float h=dot(N,normalize(vec3(.74,.46,-.5)))+1.5*wake;
+  float maria=.66+.6*clouds(N.xy*5.+3.);
+  vec3 lit=vec3(2.3,2.,1.36)*maria*(1.+.16*wake*sin(tm*5.));
+  gl_FragColor=vec4(vec3(.05,.07,.14)+lit*smoothstep(-.07,.2,h),1.);
+ }`}),652,72,0)
+moonBall.scale.setScalar(0)
+const moonSpot=[652,72]
+let celebrateAt=-100,sleepAt=-100,moonWake=-100,moonSize=0,nightFire=null,fireQueue=[],sleepMotes=[]
+function completeNight(){
+ nightDone=true;nights++;celebrateAt=now
+ if(nights<=7)pickedHue=nights
+ const grand=nights===7
+ fireQueue=[[.25,430,170,360],[1.1,560,230,330],[1.9,330,250,340],[2.9,470,120,420],[3.9,610,180,350],[4.8,380,190,380],
+  ...(grand?[[5.8,250,150,400],[6.7,520,110,430],[7.6,400,210,440]]:[])].map(([t,...rest])=>[now+t,...rest])
+ addStar(nights,true)
+ delightAt=now;lastDelivery={x:430,y:200}
+ flushSave()
+}
+function beginSleep(){
+ sleepAt=now;nightDone=false;moonWake=-100
+ rewindFrom=nightU.value;rewindAt=now;duskAt=now+3.5
+ firstWave=false;waveAt=duskAt+15
+ litHouses=0
+ for(const h of houseState){
+  h.on=false;h.ignite=Infinity
+  h.fade=now+.25+(2300-h.d)*.0011+R2(0,.35)
+ }
+ sleepMotes=houseState.map(h=>[h.fade,h]).sort((a,b)=>b[0]-a[0])
+ flushSave()
+}
+// Colour spreads street by street from the house under a tinted bubble.
+function delivered(b,h){
+ progress.pops++;progress.deeds.tower++
+ if(b.hue){
+  const bank=p=>Math.sign(p.x-river(p.d))
+  const near=houseState.map(q=>{
+   let cost=abs(q.x-h.x)+.86*abs(q.d-h.d)
+   if(bank(q)!==bank(h))cost+=min(...[812,1320,2110].map(d=>abs(q.d-d)))*.64+63
+   return {q,cost}
+  }).sort((a,c)=>a.cost-c.cost).slice(0,Math.round(16+b.r*.4))
+  near.forEach(({q,cost},i)=>{
+   q.paintAt=now+.82+.011*cost+.02*i
+   q.paintHue=b.hue>6?1+(q.id*5+progress.pops)%6:b.hue
+  })
+ }
+ persist()
+}
+function updateNight(){
+ const age=now-celebrateAt
+ cheerU.value=smooth(age/.4)*(1-smooth((age-5.5)/4))
+ while(fireQueue.length&&fireQueue[0][0]<=now){
+  const [,x,y,radius]=fireQueue.shift()
+  nightFire??=festivalFireworks(art)
+  calm(()=>nightFire.launch({x,y,r:60},radius))
+  delightAt=now
+ }
+ nightFire?.update()
+ // Rising lights of a closing night join the sky.
+ while(sleepMotes.length&&sleepMotes.at(-1)[0]<=now){
+  const h=sleepMotes.pop()[1]
+  if(dust.length<900)dust.push({x:h.sx,y:h.sy,edge:0,a:0,bead:false,dx:R2(-16,16),dy:R2(-8,8),
+   ex:h.sx+R2(-70,70),ey:R2(-60,30),born:now,time:R2(1.7,2.7),size:R2(1.3,3.1)})
+ }
+ for(const s of nightStars){
+  const t=now-s.born,u=smooth((t-.5)/2.3),chosen=s.hue===pickedHue&&s.k<=7
+  s.o.visible=t>.5
+  const x=mix(425,s.x,u),y=mix(182,s.y,u)-70*sin(PI*u)
+  const r=s.size*(smooth((t-.5)/.5)+.9*gauss((t-2.9)/.42))*(chosen?1.42+.1*sin(now*4.6):1)*(1+.06*sin(now*2.1+s.k*1.9))
+  s.o.position.set(x,y,0)
+  s.o.scale.set(r,-r,r)
+  s.o.rotation.set(0,(chosen?.34:.5)*sin(now*.83+s.k*2.4)+(chosen?.42*sin(now*2.7):0),.1*sin(now*.61+s.k)+(chosen?.2*sin(now*2.1):0))
+ }
+ starMats[7].emissive.setHSL((now*.11)%1,.62,.62)
+ crownLine.visible=nights>=7&&(nights>7||age>3.4)
+ const shown=nightDone?smooth((age-5.6)/1.4):1-smooth((now-sleepAt)/.9)
+ const wake=smooth((now-moonWake)/.25)*(1-smooth((now-moonWake-3.4)/.8))
+ moonU.wake.value=wake
+ moonSize=38*shown*(1+.24*wake+.035*sin(now*2.2))
+ moonBall.scale.setScalar(max(.001,moonSize))
+ moonBall.visible=moonSize>.5
+ for(const b of [held,...flying])if(b?.hue===7){
+  const [r,g,bl]=new T.Color().setHSL((now*.21+b.u.seed.value)%1,.9,.55).toArray()
+  b.u.tint.value.set(r,g,bl)
+ }
+}
+function touchSky(p){
+ const far=(x,y)=>Math.hypot(p.x-x,p.y-y)
+ if(nightDone&&moonSize>24&&far(...moonSpot)<moonSize+16){
+  if(now-moonWake>.3&&now-moonWake<4.2)beginSleep()
+  else if(now-moonWake>=4.2){
+   moonWake=now
+   calm(()=>glitter(moonSpot[0],moonSpot[1],{sx:moonSpot[0],sy:moonSpot[1]+30},16))
+  }
+  return true
+ }
+ const star=nightStars.filter(s=>s.k<=7&&now-s.born>3&&far(s.x,s.y)<30).sort((a,b)=>far(a.x,a.y)-far(b.x,b.y))[0]
+ if(star){
+  pickedHue=pickedHue===star.hue?0:star.hue
+  if(held)tintBubble(held,pickedHue)
+  calm(()=>glitter(star.x,star.y,{sx:star.x,sy:star.y+22},12))
+  persist()
+  return true
+ }
+ return false
+}
+
+// ---- keepsakes: six for each season ----
+const cm={
+ gold:glowMat(0xf5b23e,.5,.3,.5),rose:glowMat(0xf0527a,.42,.38),blush:glowMat(0xffa9bd,.4),cream:glowMat(0xfff0d6,.36,.5),
+ leaf:glowMat(0x58b46a,.34),sky:glowMat(0x5a9cf0,.42,.4),navy:glowMat(0x2c4f9e,.3),ember:glowMat(0xf58a2a,.5),
+ ink:mat(0x241a26,.5),snow:glowMat(0xf4f8ff,.38,.6),ice:glowMat(0x9fd6ff,.6,.16,.25),red:glowMat(0xe23b3b,.42,.32),
+ wood:glowMat(0xb57a45,.2,.7),mint:glowMat(0x7fe0b0,.4),violet:glowMat(0xa07af0,.42),candy:glowMat(0xd91f2e,.5,.1,.15),
+ lamp:mat(0xff8a3a,.5,0,{emissive:0xff6a1e,emissiveIntensity:1.5})}
+const heartShape=(()=>{
+ const s=new T.Shape()
+ s.moveTo(0,-.92);s.bezierCurveTo(-1.55,.1,-.92,1.3,0,.48);s.bezierCurveTo(.92,1.3,1.55,.1,0,-.92)
+ return s
+})()
+const crescent=(()=>{
+ const s=new T.Shape(),a=1.948,b=1.443
+ s.absarc(0,0,1,-a,a,false);s.absarc(-.4875,0,.9375,b,-b,true)
+ return s
+})()
+const charmKit={
+ tower:[
+  g=>mesh(g,puffy(starShape(5,.5),.34,.22,.78),cm.gold),
+  g=>{
+   for(let i=0;i<5;i++){
+    const a=PI/2+i*tau/5
+    ell(g,cm.blush,.55*cos(a),.55*sin(a),0,.46,.34,.2).rotation.z=a
+   }
+   ell(g,cm.gold,0,0,.1,.3,.3,.27)
+   for(let i=0;i<7;i++)bead(g,cm.ember,.17*cos(i*.9),.17*sin(i*.9),.33,.06)
+  },
+  g=>mesh(g,puffy(heartShape,.34,.24,.7),cm.rose,0,-.06,0),
+  g=>{
+   mesh(g,puffy(crescent,.3,.17,.86),cm.cream,.12,0,0).rotation.z=-.42
+   mesh(g,starGeo,cm.gold,.34,.12,0).scale.setScalar(.3)
+  },
+  g=>{
+   mesh(g,lathe([[0,.72],[.17,.71],[.3,.58],[.36,.28],[.42,-.06],[.56,-.4],[.75,-.63],[.79,-.72],[.68,-.76],[0,-.7]]),cm.gold)
+   ell(g,cm.ember,0,-.84,0,.15)
+   for(const s of [-1,1])ell(g,cm.red,s*.25,.76,.14,.26,.15,.12).rotation.z=s*.35
+   ell(g,cm.red,0,.76,.18,.11)
+  },
+  g=>{
+   ell(g,cm.sky,-.06,-.05,0,.64,.5,.5)
+   ell(g,cm.cream,.08,-.2,0,.5,.36,.42)
+   ell(g,cm.sky,.46,.34,0,.36)
+   const beak=cyl(g,cm.ember,.86,.3,0,0,.11,.3,10);beak.rotation.z=-PI/2
+   for(const s of [-1,1]){
+    ell(g,cm.navy,-.12,.02,s*.44,.42,.27,.11).rotation.z=-.34
+    bead(g,cm.ink,.62,.43,s*.25,.065)
+    cyl(g,cm.ember,.06,-.62,s*.16,.035,.035,.22,6)
+   }
+   ell(g,cm.navy,-.78,.16,0,.38,.12,.24).rotation.z=.5
+  }],
+ winter:[
+  g=>{
+   cyl(g,cm.ice,0,0,0,.22,.22,.2,6).rotation.x=PI/2
+   for(let i=0;i<6;i++){
+    const a=i*PI/3
+    box(g,cm.ice,.52*cos(a),.52*sin(a),0,.86,.13,.15).rotation.z=a
+    for(const s of [-1,1])for(const [u,l] of [[.42,.3],[.68,.22]]){
+     const turn=a+s*1.05
+     box(g,cm.ice,u*cos(a)+.5*l*cos(turn),u*sin(a)+.5*l*sin(turn),0,l,.1,.13).rotation.z=turn
+    }
+    bead(g,cm.snow,.98*cos(a),.98*sin(a),0,.1)
+   }
+  },
+  g=>{
+   ell(g,cm.snow,0,-.42,0,.52);ell(g,cm.snow,0,.28,0,.37)
+   cyl(g,cm.navy,0,.6,0,.4,.4,.06,16);cyl(g,cm.navy,0,.78,0,.25,.27,.32,16)
+   cyl(g,cm.ember,0,.27,.44,0,.075,.28,8).rotation.x=PI/2
+   for(const s of [-1,1])bead(g,cm.ink,s*.13,.38,.33,.05)
+   for(const y of [-.24,-.46,-.68])bead(g,cm.ink,0,y,.5-.3*(y+.46)**2,.055)
+   mesh(g,new T.TorusGeometry(.31,.085,8,18),cm.red,0,.02,0).rotation.x=PI/2
+   box(g,cm.red,.26,-.16,.26,.14,.36,.08).rotation.z=.2
+  },
+  g=>{
+   ell(g,cm.red,0,.12,0,.5,.62,.3)
+   ell(g,cm.red,.5,.0,0,.2,.32,.19).rotation.z=-.62
+   cyl(g,cm.snow,0,-.56,0,.47,.47,.3,18).scale.z=.66
+   for(let i=0;i<9;i++)bead(g,cm.snow,.46*cos(i*.7),-.56,.3*sin(i*.7),.12)
+   mesh(g,starGeo,cm.snow,-.03,.2,.3).scale.setScalar(.26)
+  },
+  g=>{
+   cyl(g,cm.wood,0,-.82,0,.13,.15,.3,8)
+   for(const [y,r,h] of [[-.36,.74,.62],[.06,.58,.56],[.44,.4,.5]]){
+    cyl(g,cm.leaf,0,y,0,0,r,h,14)
+    for(let i=0;i<7;i++)bead(g,cm.snow,r*.88*cos(i*.9+y*4),y-h*.44,r*.88*sin(i*.9+y*4),.1)
+   }
+   mesh(g,starGeo,cm.gold,0,.82,0).scale.setScalar(.24)
+  },
+  g=>{
+   ell(g,cm.snow,0,-.22,0,.8,.52,.58)
+   for(const s of [-1,1]){
+    ell(g,cm.leaf,-.02,.36,s*.2,.4,.08,.16).rotation.set(0,s*.35,2.25,'ZYX')
+    bead(g,cm.red,.56,-.05,s*.3,.08)
+   }
+   ell(g,cm.snow,-.8,-.2,0,.17)
+   ell(g,cm.blush,.78,-.14,0,.06)
+  },
+  g=>{
+   const top=new T.CylinderGeometry(.34,.7,.36,6),low=new T.CylinderGeometry(.7,0,.86,6)
+   mesh(g,top.toNonIndexed(),cm.ice,0,.5,0).geometry.computeVertexNormals()
+   mesh(g,low.toNonIndexed(),cm.ice,0,-.11,0).geometry.computeVertexNormals()
+   mesh(g,starGeo,cm.snow,.2,.38,.5).scale.setScalar(.18)
+  }],
+ festival:[
+  g=>{
+   ell(g,cm.candy,0,.2,0,.62,.6,.62)
+   cyl(g,cm.cream,0,-.66,0,.06,.06,.84,8)
+   ell(g,cm.leaf,.16,.82,0,.2,.07,.12).rotation.z=.5
+   cyl(g,cm.wood,0,.8,0,.03,.04,.14,6)
+  },
+  g=>{
+   cyl(g,cm.wood,0,-.12,0,.045,.045,2,6)
+   for(const [y,m] of [[.56,cm.blush],[.02,cm.snow],[-.52,cm.mint]])ell(g,m,0,y,0,.34,.3,.34)
+  },
+  g=>{
+   mesh(g,lathe([[.2,-.66],[.4,-.5],[.56,-.24],[.6,0],[.56,.24],[.4,.5],[.2,.66]]),cm.lamp)
+   for(const [y,r] of [[-.5,.41],[-.25,.56],[0,.61],[.25,.56],[.5,.41]])mesh(g,new T.TorusGeometry(r,.03,5,22),cm.red,0,y,0).rotation.x=PI/2
+   for(const s of [-1,1])cyl(g,cm.ink,0,s*.71,0,.22,.22,.12,14)
+   mesh(g,new T.TorusGeometry(.13,.03,5,12),cm.ink,0,.88,0)
+   cyl(g,cm.gold,0,-.92,0,.05,.02,.3,6)
+  },
+  g=>{
+   cyl(g,cm.wood,0,-.5,-.1,.04,.04,1.2,6)
+   const tints=[cm.rose,cm.sky,cm.gold,cm.mint],sail=new T.Shape()
+   sail.moveTo(0,0);sail.lineTo(.8,0);sail.lineTo(.4,.42);sail.closePath()
+   // Four folded sails, each tipped a little out of the plane of the hub.
+   for(let i=0;i<4;i++){
+    const vane=mesh(g,puffy(sail,.09,.05),tints[i],0,.2,.03)
+    vane.rotation.set(0,-.2,i*PI/2+.25,'ZYX')
+   }
+   ell(g,cm.cream,0,.2,.2,.12)
+  },
+  g=>{
+   ell(g,cm.ember,.08,0,0,.6,.42,.34)
+   ell(g,cm.cream,.2,-.16,0,.4,.24,.28)
+   for(const s of [-1,1]){
+    ell(g,cm.red,-.74,s*.22,0,.42,.2,.09).rotation.z=-s*.62
+    ell(g,cm.snow,.47,.1,s*.26,.1);bead(g,cm.ink,.52,.1,s*.33,.05)
+    ell(g,cm.red,.12,-.3,s*.3,.2,.1,.05).rotation.z=.6
+   }
+   ell(g,cm.red,.04,.42,0,.3,.15,.06)
+  },
+  g=>{
+   cyl(g,cm.red,0,0,0,.62,.62,.66,24).rotation.x=PI/2
+   for(const s of [-1,1]){
+    cyl(g,cm.cream,0,0,s*.345,.58,.58,.05,24).rotation.x=PI/2
+    for(let i=0;i<10;i++)bead(g,cm.gold,.63*cos(i*tau/10),.63*sin(i*tau/10),s*.24,.07)
+    const stick=cyl(g,cm.wood,s*.36,.78,0,.05,.06,.9,6);stick.rotation.z=s*1.05
+    ell(g,cm.cream,s*.75,1,0,.1)
+   }
+  }]}
+const charmCache={}
+function charmModel(scene,id){
+ const key=scene+id
+ if(charmCache[key])return charmCache[key]
+ const g=new T.Group()
+ charmKit[scene][id](g)
+ mesh(g,new T.TorusGeometry(.13,.035,5,12),cm.gold,0,1.06,0)
+ return charmCache[key]=batch(g)
+}
+const mobileSlots={
+ tower:[-70,-10,50,110,170,230].map((x,i)=>[x,i%2?132:82]),
+ winter:[-70,-10,50,110,170,230].map((x,i)=>[x,i%2?132:82]),
+ festival:[28,84,140,196,252,308].map((x,i)=>[x,i%2?118:70])}
+const mobiles={}
+let festivalStage=null
+function mobileFor(scene){
+ if(mobiles[scene])return mobiles[scene]
+ const parent=scene==='festival'?festivalStage:art,layer=overlay(parent,150)
+ const chain=mat(0xdba95a,.36,.7,{emissive:0x7a4d17})
+ const hooks=mobileSlots[scene].map(([x,y],i)=>{
+  const arm=group(layer,x,-40),len=y+40
+  cyl(arm,chain,0,len/2-9,0,1.05,1.05,len-18,6)
+  for(let j=13;j<len-24;j+=17)bead(arm,chain,0,j,0,2.2)
+  mesh(arm,new T.TorusGeometry(5.6,1.5,6,14),chain,0,len-12,0)
+  batch(arm)
+  const seat=group(arm,0,len+11,0)
+  seat.scale.set(19,-19,19)
+  return {arm,seat,x,y:y+11,i,kick:-100}
+ })
+ const flights=[]
+ function hang(id){
+  const c=charmModel(scene,id)
+  hooks[id].seat.add(c)
+  c.position.set(0,0,0);c.scale.setScalar(1);c.rotation.set(0,0,0);c.visible=true
+  hooks[id].full=true
+ }
+ for(const id of progress.charms[scene])hang(id)
+ layer.visible=false
+ return mobiles[scene]={hooks,layer,
+  arrive(id,x,y,z,k){
+   const c=charmModel(scene,id)
+   parent.add(c);c.visible=true
+   flights.push({c,id,x,y,z,k,t:now})
+  },
+  update(on){
+   layer.visible=on&&(progress.charms[scene].length>0)
+   for(let i=flights.length-1;i>=0;i--){
+    const f=flights[i],h=hooks[f.id],u=smooth((now-f.t)/1.4)
+    f.c.visible=on
+    if(u>=1){flights.splice(i,1);hang(f.id);h.kick=now;continue}
+    locateCharm(f.c,mix(f.x,h.x,u),mix(f.y,h.y,u)-130*sin(PI*u),mix(f.z,150,u),mix(f.k,19,u)*(1+.55*sin(PI*u)))
+    f.c.rotation.set(0,u*tau*2,0)
+   }
+   if(!layer.visible)return
+   const complete=progress.charms[scene].length===charmSteps.length
+   for(const h of hooks){
+    const a=now-h.kick,swing=.6*exp(-1.5*a)*sin(7.2*a)
+    h.arm.rotation.z=.03*sin(now*.9+h.i*1.7)+(a<6?swing*.42:0)
+    h.seat.rotation.y=.45*sin(now*.62+h.i*2.1)+(a<6?5*exp(-1.1*a):0)+(complete?.6*sin(now*1.6+h.i):0)
+    const s=19*(1+(a<6?.22*exp(-3*a):0))
+    h.seat.scale.set(s,-s,s)
+   }
+  },
+  touch(p){
+   const h=hooks.find(h=>h.full&&Math.hypot(p.x-h.x,p.y-h.y)<27)
+   if(!h||!layer.visible)return false
+   h.kick=now
+   calm(()=>glitter(h.x,h.y,{sx:h.x,sy:h.y+40},10))
+   return true
+  }}
+}
+// A bubble with a keepsake inside drifts up from the giver and waits.
+const gifts=[]
+function spawnGift(scene,id,born,from){
+ const b=calm(()=>glass(44))
+ tintBubble(b,5)
+ const charm=charmModel(scene,id)
+ art.add(charm);charm.visible=false
+ gifts.push({scene,id,b,charm,born,life:18,hx:R2(150,280),hy:R2(330,400),...from})
+}
+function offerGift(arm,start){
+ if(winter||gifts.length)return
+ const id=charmDue('tower')
+ if(id>=0)spawnGift('tower',id,start+1.9,{arm})
+}
+function winterGift(site){
+ if(gifts.length)return
+ const id=charmDue('winter')
+ if(id<0)return
+ const p=iceProjection(site.x,site.y,site.d)
+ spawnGift('winter',id,now+.5,{ox:p.x,oy:p.y-12})
+}
+function dropGifts(){
+ for(const g of gifts.splice(0)){recycle(g.b);g.charm.visible=false}
+}
+function updateGifts(){
+ for(const g of [...gifts]){
+  const age=now-g.born
+  if(age<0)continue
+  if(g.ox===undefined){
+   const tip=project(g.arm.localToWorld(replyRing.clone()))
+   g.ox=tip.x;g.oy=tip.y
+  }
+  if(age>=g.life){
+   gifts.splice(gifts.indexOf(g),1);recycle(g.b);g.charm.visible=false
+   continue
+  }
+  const u=smooth(age/5.4),leave=smooth((age-g.life+2.6)/2.6)
+  g.x=mix(g.ox,g.hx,u)+24*sin(age*.86+g.id)*u
+  g.y=mix(g.oy,g.hy,u)-64*sin(PI*u)+9*sin(age*1.55)-190*leave
+  g.r=44*smooth(age/1.3)*(1-.92*leave)
+  place(g.b,g.x,g.y,285,g.r,.1,.8)
+  g.charm.visible=g.r>3
+  locateCharm(g.charm,g.x,g.y,285,g.r*.55)
+  g.charm.rotation.set(.16*sin(age*1.3),age*1.15,.12*sin(age*1.7))
+ }
+}
+function collectCharm(scene,id,x,y,z,k){
+ if(progress.charms[scene].includes(id))return
+ progress.charms[scene].push(id)
+ mobileFor(scene).arrive(id,x,y,z,k)
+ delightAt=now
+ flushSave()
+}
+function touchGift(p){
+ const g=gifts.filter(g=>g.r>8&&Math.hypot(g.x-p.x,g.y-p.y)<max(46,g.r+13))[0]
+ if(!g)return false
+ gifts.splice(gifts.indexOf(g),1)
+ g.b.burst=now;ruptures.push(g.b)
+ calm(()=>glitter(g.x,g.y,{sx:g.x,sy:g.y+46},36,g.b.size))
+ collectCharm(g.scene,g.id,g.x,g.y,285,g.r*.55)
+ lastDelivery={x:g.x,y:g.y}
+ return true
+}
+// A press on something in the sky is not a breath.
+function touchTreasure(p){
+ if(touchGift(p))return true
+ if(!winter&&touchSky(p))return true
+ return !!mobiles[sceneName()]?.touch(p)
+}
+
+// ---- traces of the other seasons ----
+// Ice bubbles that slid under the bridge drift down the river as lights.
+const floatMesh=new T.InstancedMesh(ballGeo,mat(0xcfeaff,.22,.1,{emissive:0x8fd0ff,emissiveIntensity:2.4}),14)
+floatMesh.frustumCulled=false
+town.add(floatMesh)
+function updateFloats(){
+ const n=floatMesh.count=min(14,progress.bridge)
+ floatMesh.visible=!winter&&n>0
+ if(!floatMesh.visible)return
+ const m=new T.Matrix4()
+ for(let i=0;i<n;i++){
+  const u=(i*.618034+clockU.value*(.0085+.0021*sin(i*1.9)))%1,d=452+1650*u
+  const r=(2.5+.9*sin(i*2.7)**2)*smooth(u*14)*(1-smooth((u-.9)*10))
+  m.makeScale(r,r,r).setPosition(river(d)+27*sin(i*2.4)+6*sin(clockU.value*.31+i),-5.7+.74*r+.22*sin(clockU.value*1.8+i),-d)
+  floatMesh.setMatrixAt(i,m)
+ }
+ floatMesh.instanceMatrix.needsUpdate=true
+}
+// One more shooting star crosses the evening for each festival shower.
+const meteor=new T.InstancedMesh(dotGeo,basic(C(0xdff0ff).multiplyScalar(4.5)),7)
+meteor.frustumCulled=false;meteor.count=0
+skyFar.add(meteor)
+let meteorAt=7,meteorPath=null
+function updateMeteor(){
+ meteor.count=0;meteor.visible=!!meteorPath
+ if(!progress.climaxes)return
+ if(!meteorPath&&now>=meteorAt&&nightU.value>.6){
+  const x=R2(-60,520),y=R2(14,120)
+  meteorPath={x,y,dx:R2(170,280)*(rnd2()<.5?-1:1),dy:R2(48,96),t:now}
+  meteorAt=now+3+22/(1+.45*min(14,progress.climaxes))+R2(0,5)
+  meteor.visible=true
+ }
+ if(!meteorPath)return
+ const a=(now-meteorPath.t)/.95
+ if(a>=1){meteorPath=null;return}
+ const m=new T.Matrix4(),angle=Math.atan2(meteorPath.dy,meteorPath.dx)
+ for(let i=0;i<7;i++){
+  const u=a-i*.035
+  if(u<0)continue
+  const r=(3.3-.36*i)*sin(PI*min(1,u))**.6
+  m.makeRotationZ(angle).scale(V(r*(2.6+i*.5),r,r)).setPosition(meteorPath.x+meteorPath.dx*u,meteorPath.y+meteorPath.dy*u,0)
+  meteor.setMatrixAt(meteor.count++,m)
+ }
+ meteor.instanceMatrix.needsUpdate=true
+}
+// Frozen bubbles from earlier mornings are still lying in the snow.
+let iceRestored=false
+function restoreIce(){
+ iceRestored=true
+ for(const [x,y,d,r,roof] of progress.ice){
+  const b=glass(r)
+  b.r=r;b.frozen=true;b.u.growth.value=1
+  crystal(b)
+  b.site={x,y,d,r,roof:!!roof}
+  b.o.geometry=smallFilm
+  b.fern.geometry=fernShell(3)
+  ground(b)
+  resting.push(b)
+ }
+ gardenSlot=resting.filter(b=>!b.site.roof).length
+ if(resting.length)contactShadows()
+}
+
+function updateTreasure(){
+ const scene=sceneName()
+ skyFar.visible=scene==='tower'
+ if(scene==='tower'){updateNight();updateMeteor()}
+ else if(scene==='winter')cheerU.value=0
+ if(scene!=='festival')updateGifts()
+ updateFloats()
+ for(const s of charmSeasons){
+  if(!mobiles[s]&&(s!=='festival'||festivalStage)&&(progress.charms[s].length||s===scene&&charmDue(s)>=0))mobileFor(s)
+  mobiles[s]?.update(s===scene)
+ }
+ autosave()
+}
+function treasureState(){
+ const count=s=>progress.charms[s].length
+ return {nights,nightDone,hue:pickedHue,painted:houseState.filter(h=>h.hue).length,
+  charms:{tower:count('tower'),winter:count('winter'),festival:count('festival')},deeds:{...progress.deeds},
+  gifts:gifts.filter(g=>now>=g.born&&g.r>8).map(g=>({...screen(g.x,g.y),charm:g.id,radius:g.r})),
+  stars:nightStars.filter(s=>s.k<=7&&now-s.born>3).map(s=>({...screen(s.x,s.y),hue:s.hue})),
+  moon:nightDone&&moonSize>24?screen(...moonSpot):null,moonAwake:now-moonWake<4.2,crown:crownLine.visible,sparks:nightFire?.count()||0,
+  keepsakes:(mobiles[sceneName()]?.hooks||[]).filter(h=>h.full).map(h=>({...screen(h.x,h.y),charm:h.i})),
+  draws:renderer.info.render.calls,triangles:renderer.info.render.triangles,
+  floats:min(14,progress.bridge),bridge:progress.bridge,letters:progress.letters,showers:progress.climaxes,saveBroken}
+}
+
 let inspectFront=false
-let quayView=false
+let quayView=false,zoomView=null
 let pointer=null,frames=0,fps=0,last=null,sample=0
 function finger(e){
  const units=2*focal*Math.tan(camera.fov*PI/360)/innerHeight
@@ -5100,9 +5830,15 @@ canvas.addEventListener('pointerdown',e=>{
  let atWand=Math.hypot(p.x+124,p.y-536)<63
  let hit=flying.filter(b=>(!atWand||now-b.start>.72)&&Math.hypot(b.x-p.x,b.y-p.y)<max(35,b.size+11))
   .sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y))[0]
+ // Gifts, stars, the moon and keepsakes answer a touch before the wand does.
+ if(!hit&&touchTreasure(p))return
  pointer={...p,id:e.pointerId,dx:0,dy:0,hit}
  if(hit)hit.drag=true
- else{held=glass(1);held.down=now;inflate(held,0)}
+ else{
+  held=glass(1);held.down=now
+  if(!winter)tintBubble(held,pickedHue)
+  inflate(held,0)
+ }
  if(canvas.hasPointerCapture(e.pointerId)||e.isTrusted)canvas.setPointerCapture(e.pointerId)
 })
 function move(e){
@@ -5152,13 +5888,15 @@ function frame(ms){
  last=ms;now+=dt;sample+=dt;frames++
  if(sample>=.8){fps=+(frames/sample).toFixed(1);sample=frames=0}
  clockU.value=now
+ renderer.info.reset()
  if(festival)festivalWorld.update()
  else if(winter){
   nightU.value=.16
   sun.intensity=3.21;blue.intensity=1.14;soft.intensity=.86;hearth.intensity=12500
   updateStreetAnimation()
  }else{
-  let night=nightU.value=.32+.68*smooth(now/39)
+  const dusk=.32+.68*smooth((now-duskAt)/39)
+  let night=nightU.value=mix(rewindFrom,dusk,smooth((now-rewindAt)/3.5))
   starMat.color.setRGB(.04+night*.46,.054+night*.51,.082+night*.61)
   stars.visible=night>=.32
   sun.intensity=2.28-.92*night;soft.intensity=.63-.32*night
@@ -5167,27 +5905,34 @@ function frame(ms){
   updateTown()
  }
  if(!festival)updateFilm()
+ updateTreasure()
  const breath=held?smooth((now-held.down)*3):releaseBreath*(1-smooth((now-exhaleEnd)/.36))
  animatePrincess(now,breath)
  if(winter)landscape.weather(breath)
  // Restrict the viewing frustum only during rendering. The wand and
  // delivery coordinates must keep using the complete gameplay view.
  if(quayView)camera.setViewOffset(4.55*innerWidth,4.55*innerHeight,3.03*innerWidth,3.5*innerHeight,innerWidth,innerHeight)
+ if(zoomView){
+  const {x,y}=screen(zoomView.x,zoomView.y),k=zoomView.k
+  camera.setViewOffset(k*innerWidth,k*innerHeight,k*x-innerWidth/2,k*y-innerHeight/2,innerWidth,innerHeight)
+ }
  if(inspectFront)for(const b of flying)b.o.visible=false
  render()
  if(inspectFront)for(const b of flying)b.o.visible=true
- if(quayView)camera.clearViewOffset()
+ if(quayView||zoomView)camera.clearViewOffset()
  requestAnimationFrame(frame)
 }
 window.__akari={
  goScene,
- state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
+ state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...treasureState(),...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
  princess:{hairStrands},holding:held?.size||0,time:+now.toFixed(2),
  bubbles:flying.map(b=>({...screen(b.x,b.y),radius:b.size,age:b.u.age.value,...(winter?{freeze:b.u.growth.value,frozen:!!b.frozen}:{})})),
  returns:floaters.filter(f=>f.reply&&now>=f.born).length,
  dust:dust.length}),
  // Re-render the same moving meshes from a closer, more frontal viewpoint.
  quay(on){quayView=on;captureTick=-1},
+ // Magnify the gameplay frame k times around a point, for inspection shots.
+ zoom(x,y,k){zoomView=k?{x,y,k}:null;captureTick=-1},
  // Inspect the resting geometry in the head's own frame. Keep the same
  // expression, lighting and skin deformation as the gameplay frame.
  studyFace(yaw){
@@ -5218,9 +5963,14 @@ window.__akari={
   }else camera.zoom=1
   camera.updateProjectionMatrix()
  },
- blow:ms=>festival?festivalWorld.blow(ms):blow(ms),pop:i=>festival?festivalWorld.pop(i):pop(i)
+ blow:ms=>festival?festivalWorld.blow(ms):blow(ms),pop:i=>festival?festivalWorld.pop(i):pop(i),
+ // Write the progress now and return the stored text.
+ save:()=>flushSave(),
+ progress:()=>treasureState()
 }
 window.goScene=goScene
+// Count the draw calls of a whole frame, including the filter passes.
+renderer.info.autoReset=false
 if(location.hash)goScene(location.hash.slice(1))
 requestAnimationFrame(frame)
 

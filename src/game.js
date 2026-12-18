@@ -1,5 +1,5 @@
 let inspectFront=false
-let quayView=false
+let quayView=false,zoomView=null
 let pointer=null,frames=0,fps=0,last=null,sample=0
 function finger(e){
  const units=2*focal*Math.tan(camera.fov*PI/360)/innerHeight
@@ -24,9 +24,15 @@ canvas.addEventListener('pointerdown',e=>{
  let atWand=Math.hypot(p.x+124,p.y-536)<63
  let hit=flying.filter(b=>(!atWand||now-b.start>.72)&&Math.hypot(b.x-p.x,b.y-p.y)<max(35,b.size+11))
   .sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y))[0]
+ // Gifts, stars, the moon and keepsakes answer a touch before the wand does.
+ if(!hit&&touchTreasure(p))return
  pointer={...p,id:e.pointerId,dx:0,dy:0,hit}
  if(hit)hit.drag=true
- else{held=glass(1);held.down=now;inflate(held,0)}
+ else{
+  held=glass(1);held.down=now
+  if(!winter)tintBubble(held,pickedHue)
+  inflate(held,0)
+ }
  if(canvas.hasPointerCapture(e.pointerId)||e.isTrusted)canvas.setPointerCapture(e.pointerId)
 })
 function move(e){
@@ -76,13 +82,15 @@ function frame(ms){
  last=ms;now+=dt;sample+=dt;frames++
  if(sample>=.8){fps=+(frames/sample).toFixed(1);sample=frames=0}
  clockU.value=now
+ renderer.info.reset()
  if(festival)festivalWorld.update()
  else if(winter){
   nightU.value=.16
   sun.intensity=3.21;blue.intensity=1.14;soft.intensity=.86;hearth.intensity=12500
   updateStreetAnimation()
  }else{
-  let night=nightU.value=.32+.68*smooth(now/39)
+  const dusk=.32+.68*smooth((now-duskAt)/39)
+  let night=nightU.value=mix(rewindFrom,dusk,smooth((now-rewindAt)/3.5))
   starMat.color.setRGB(.04+night*.46,.054+night*.51,.082+night*.61)
   stars.visible=night>=.32
   sun.intensity=2.28-.92*night;soft.intensity=.63-.32*night
@@ -91,27 +99,34 @@ function frame(ms){
   updateTown()
  }
  if(!festival)updateFilm()
+ updateTreasure()
  const breath=held?smooth((now-held.down)*3):releaseBreath*(1-smooth((now-exhaleEnd)/.36))
  animatePrincess(now,breath)
  if(winter)landscape.weather(breath)
  // Restrict the viewing frustum only during rendering. The wand and
  // delivery coordinates must keep using the complete gameplay view.
  if(quayView)camera.setViewOffset(4.55*innerWidth,4.55*innerHeight,3.03*innerWidth,3.5*innerHeight,innerWidth,innerHeight)
+ if(zoomView){
+  const {x,y}=screen(zoomView.x,zoomView.y),k=zoomView.k
+  camera.setViewOffset(k*innerWidth,k*innerHeight,k*x-innerWidth/2,k*y-innerHeight/2,innerWidth,innerHeight)
+ }
  if(inspectFront)for(const b of flying)b.o.visible=false
  render()
  if(inspectFront)for(const b of flying)b.o.visible=true
- if(quayView)camera.clearViewOffset()
+ if(quayView||zoomView)camera.clearViewOffset()
  requestAnimationFrame(frame)
 }
 window.__akari={
  goScene,
- state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
+ state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...treasureState(),...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
  princess:{hairStrands},holding:held?.size||0,time:+now.toFixed(2),
  bubbles:flying.map(b=>({...screen(b.x,b.y),radius:b.size,age:b.u.age.value,...(winter?{freeze:b.u.growth.value,frozen:!!b.frozen}:{})})),
  returns:floaters.filter(f=>f.reply&&now>=f.born).length,
  dust:dust.length}),
  // Re-render the same moving meshes from a closer, more frontal viewpoint.
  quay(on){quayView=on;captureTick=-1},
+ // Magnify the gameplay frame k times around a point, for inspection shots.
+ zoom(x,y,k){zoomView=k?{x,y,k}:null;captureTick=-1},
  // Inspect the resting geometry in the head's own frame. Keep the same
  // expression, lighting and skin deformation as the gameplay frame.
  studyFace(yaw){
@@ -142,8 +157,13 @@ window.__akari={
   }else camera.zoom=1
   camera.updateProjectionMatrix()
  },
- blow:ms=>festival?festivalWorld.blow(ms):blow(ms),pop:i=>festival?festivalWorld.pop(i):pop(i)
+ blow:ms=>festival?festivalWorld.blow(ms):blow(ms),pop:i=>festival?festivalWorld.pop(i):pop(i),
+ // Write the progress now and return the stored text.
+ save:()=>flushSave(),
+ progress:()=>treasureState()
 }
 window.goScene=goScene
+// Count the draw calls of a whole frame, including the filter passes.
+renderer.info.autoReset=false
 if(location.hash)goScene(location.hash.slice(1))
 requestAnimationFrame(frame)

@@ -280,7 +280,8 @@ function goScene(name){
  const previous=festival?'festival':winter?'winter':'tower'
  if(name===previous)return true
  if(pointer)end({pointerId:pointer.id},true)
- window.__akari.portrait(false);quayView=false
+ dropGifts();cheerU.value=0
+ window.__akari.portrait(false);quayView=false;zoomView=null
  const save={now,seed,popped,exhaleEnd,releaseBreath,releasedPressure,lastDelivery,delightAt,
   flying:flying.splice(0),ruptures:ruptures.splice(0),floaters:floaters.splice(0),dust:dust.splice(0)}
  for(const b of [...save.flying,...save.ruptures,...save.floaters.map(f=>f.b)])b.o.visible=false
@@ -298,6 +299,7 @@ function goScene(name){
   flying.push(...cached.flying);ruptures.push(...cached.ruptures);floaters.push(...cached.floaters);dust.push(...cached.dust)
   for(const b of [...flying,...ruptures])b.o.visible=true
  }else{
+  if(winter&&!iceRestored)restoreIce()
   now=0;seed=9081;popped=0;exhaleEnd=delightAt=-10
   releaseBreath=releasedPressure=0;lastDelivery=null
   if(winter){

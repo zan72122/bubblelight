@@ -176,6 +176,8 @@ function landIce(b){
   resting.push(b)
   if(resting.length>60)recycle(resting.shift())
  }
+ if(b.mine){progress.deeds.winter++;winterGift(s)}
+ persist()
  b.o.geometry=smallFilm
  b.fern.geometry=fernShell(3)
 }
@@ -235,7 +237,8 @@ function updateIce(){
   b.o.rotation.x=distance/s.r
   ground(b)
   if(s.d>s.bridge+30){
-   throughBridge++;sliding.splice(sliding.indexOf(b),1);recycle(b)
+   throughBridge++;progress.bridge++;persist()
+   sliding.splice(sliding.indexOf(b),1);recycle(b)
   }
  }
  if(moving||sliding.length||latest!==resting.at(-1))contactShadows()

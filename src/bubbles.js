@@ -32,7 +32,7 @@ const filmShader={
  upperLamp=(viewMatrix*vec4(-554.,267.,99.,1.)).xyz-v.xyz;
  lowerLamp=(viewMatrix*vec4(-508.,-296.,344.,1.)).xyz-v.xyz;
  pos=v.xyz;n=normalMatrix*normal;gl_Position=projectionMatrix*v;}`,
- fragmentShader:`varying vec3 n,pos,upperLamp,lowerLamp,local;uniform float tm,age,energy,seed,night,tear;uniform sampler2D panorama;
+ fragmentShader:`varying vec3 n,pos,upperLamp,lowerLamp,local;uniform float tm,age,energy,seed,night,tear;uniform sampler2D panorama;uniform vec3 tint;
  ${noiseGL}
  float sq(float x){return x*x;}
  float spark(vec3 v,vec3 p,float power){return pow(clamp(dot(v,normalize(p)),0.,1.),power);}
@@ -81,7 +81,7 @@ const filmShader={
  vec2 cell=vec2(atan(r.x,r.z)*8.,r.y*17.);
  float lights=pow(hash(floor(cell)+seed),9.)*exp(-dot(fract(cell)-.5,fract(cell)-.5)*31.)*(1.-smoothstep(.0,.55,abs(r.y+.14)));
  float sparks=pow(noise(st*19.+tm*.41),27.);
- vec3 amber=vec3(1.,.373,.046);
+ vec3 amber=tint;
  vec2 streetUV=vec2(.695+.084*east+.207*r.x,.439+.397*r.y-.067*V.y);
  vec3 city=texture2D(panorama,streetUV).rgb;
  float vein=noise(17.*r.xy+tm*.17)+.37*noise(39.*r.xy-tm*.27);
@@ -124,7 +124,7 @@ let releaseBreath=0,held=null,popped=0,litHouses=0,now=0,lastReturn=-1,firstWave
 function glass(radius){
  let o=(winter?icePool:pool).pop()
  if(!o){
-  let uniforms={panorama,tear:{value:0},tm:clockU,night:nightU,age:{value:0},energy:{value:0},seed:{value:0}}
+  let uniforms={panorama,tear:{value:0},tm:clockU,night:nightU,age:{value:0},energy:{value:0},seed:{value:0},tint:{value:V(...tintRGB[0])}}
   const options={...filmShader,uniforms}
   if(winter){
    uniforms.growth={value:0}
@@ -142,7 +142,8 @@ function glass(radius){
  o.visible=false
  o.geometry=radius>0&&radius<22?smallFilm:filmGeometry
  o.material.uniforms.seed.value=R(0,30)
- return {o,r:radius,u:o.material.uniforms}
+ o.material.uniforms.tint.value.set(...tintRGB[0])
+ return {o,r:radius,u:o.material.uniforms,hue:0}
 }
 function recycle(b){
  if(b.fern){b.fern.removeFromParent();b.fern.material.dispose()}
@@ -189,6 +190,7 @@ function inflate(b,ms){
 }
 function release(b,dx=0,dy=0){
  releaseBreath=b===held?smooth((now-b.down)*3):0
+ if(b===held)b.mine=true
  releasedPressure=b===held?releaseBreath*fillCheek(now-b.down):0
  exhaleEnd=now
  lastDelivery=null
@@ -207,6 +209,8 @@ function release(b,dx=0,dy=0){
 }
 function blow(ms=740){
  let b=glass(0)
+ b.mine=true
+ if(!winter)tintBubble(b,pickedHue)
  inflate(b,max(0,Number(ms)||0))
  release(b)
  return flying.length-1
@@ -275,7 +279,7 @@ function pop(index=0){
    p.winter=true;p.shard=b.u.growth.value>.08&&rnd()<.7
    if(p.shard){p.size*=1.83;p.bead=false;p.dx*=1.55;p.dy*=1.55}
   }
- }else lightStreet(h,now+.82)
+ }else{lightStreet(h,now+.82);delivered(b,h)}
  return true
 }
 function reply(i,start){
@@ -284,6 +288,7 @@ function reply(i,start){
   const born=start+j*.255
   floaters.push({b:glass(R(6,13)),born,life:R(6,9),reply:true,arm})
  }
+ if(!festival)offerGift(arm,start)
 }
 function animateChildren(){
  const round=Math.floor((now-4.5)/10.5),start=4.5+round*10.5
@@ -322,17 +327,41 @@ function animateChildren(){
 }
 function updateTown(){
  let dirty=false
- for(let h of houseState)if(h.ignite<=now&&h.level<1){
-  if(!h.level)litHouses++
-  h.level=max(.001,smooth((now-h.ignite)/.69))
-  litData[h.id*4]=Math.round(h.level*255)
-  dirty=true
+ let repaint=false
+ for(let h of houseState){
+  const k=h.id*4
+  if(h.ignite<=now&&h.level<1){
+   if(!h.on){h.on=true;h.fade=undefined;litHouses++;persist()}
+   h.level=max(.001,smooth((now-h.ignite)/.69))
+   litData[k]=Math.round(h.level*255)
+   dirty=true
+  }else if(h.fade<=now&&!h.on){
+   // Lights that rise into the sky at the end of a night.
+   h.level=min(h.level,1-smooth((now-h.fade)/.7))
+   if(!h.level)h.fade=undefined
+   litData[k]=Math.round(h.level*255)
+   dirty=true
+  }
+  if(h.paintAt<=now){
+   if(h.paintHue!==h.hue){
+    litData[k+2]=h.hue;litData[k+1]=h.hue=h.paintHue;litData[k+3]=0
+    h.blendAt=h.paintAt;persist()
+   }
+   h.paintAt=Infinity
+  }
+  if(h.blendAt!==undefined){
+   const a=smooth((now-h.blendAt)/.8)
+   litData[k+3]=Math.round(a*255);repaint=true
+   if(a>=1)h.blendAt=undefined
+  }
  }
- if(dirty){houseLights.needsUpdate=true;poolUpdate();reflectUpdate()}
- if(!firstWave&&now>=15){
+ if(dirty){poolUpdate();reflectUpdate()}
+ if(dirty||repaint)houseLights.needsUpdate=true
+ if(litHouses===houseState.length&&!nightDone)completeNight()
+ if(!firstWave&&now>=waveAt){
   firstWave=true
   const h=target(463,626,true)
-  if(h){glitter(422,489,h,54);lightStreet(h,15.8)}
+  if(h){glitter(422,489,h,54);lightStreet(h,waveAt+.8)}
  }
  animateChildren()
  updateStreetAnimation()

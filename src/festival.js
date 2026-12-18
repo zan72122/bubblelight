@@ -84,7 +84,7 @@ function joinedFilm(){
  }}
 }
 function festivalFilm(p){
- const uniforms={panorama,tm:clockU,night:nightU,tear:{value:0},seed:{value:R(0,30)},energy:{value:0},age:{value:0},radiance:{value:0}}
+ const uniforms={panorama,tm:clockU,night:nightU,tear:{value:0},seed:{value:R(0,30)},energy:{value:0},age:{value:0},radiance:{value:0},tint:{value:V(...tintRGB[0])}}
  const shader=new T.ShaderMaterial({...filmShader,uniforms,
   fragmentShader:'uniform float radiance;\n'+filmShader.fragmentShader
    .replace('vec2(.695+.084*east','vec2(.293+.084*east')
@@ -103,7 +103,7 @@ function festivalFilm(p){
 }
 
 function createFestival(){
- const root=group(art),scenery=festivalScenery(root),ribbon=procession(root)
+ const root=festivalStage=group(art),scenery=festivalScenery(root),ribbon=procession(root)
  const balloons=[],reserve=[],bursts=[],junction=joinedFilm()
  const homeX=-146,homeY=222
  let previous=0,merges=0,collected=0,climaxes=0,join=null,lastPop=-100,range=0,again=0
@@ -178,6 +178,7 @@ function createFestival(){
   if(!b||b.kind!=='collected'||join?.a===b||join?.b===b)return false
   if(b.r>=93&&above(b)){
    lastPop=now;range=b.r*4.53;climaxes++
+   progress.climaxes++;progress.deeds.festival++;persist()
    fireworks.launch(b,range)
   }else fireworks.launch(b,b.r*1.91)
   popped++;lastDelivery={x:300-b.x,y:b.y};delightAt=now
@@ -192,7 +193,7 @@ function createFestival(){
     const {a,b,r}=join
     remove(b);a.o.geometry=filmGeometry
     a.r=r;send(a,t)
-    join=null;merges++
+    join=null;merges++;progress.merges++;persist()
     list=list.filter(item=>item!==b)
    }
   }
@@ -245,6 +246,7 @@ function createFestival(){
   if(hit?.kind==='gift'){gifts.receive(hit);return null}
   if(hit===join?.a&&join)return null
   if(hit){hit.drag=true;return {...p,id,hit}}
+  if(mobiles.festival?.touch(p))return null
   if(p.x>180&&p.x<596&&p.y>194&&p.y<702){
    held=make(0,0,0,'held');held.down=now;inflate(held,0)
    return {...p,id}
@@ -280,7 +282,7 @@ function createFestival(){
   }
  }
  function state(){
-  return {scene:'festival',fps,errorCount,airborne:balloons.length,popped,litHouses,totalHouses:homes.length,
+  return {scene:'festival',...treasureState(),fps,errorCount,airborne:balloons.length,popped,litHouses,totalHouses:homes.length,
    princess:{hairStrands},holding:held?.r||0,time:+now.toFixed(2),merges,merging:!!join,collected,climaxes,
    decorations:gifts.received(),returns:gifts.returns(),range,cheer:cheerU.value,dust:fireworks.count(),rising:ribbon.paths.filter(b=>b.r>0).length,
    bubbles:balloons.map(b=>({...screen(b.x,b.y),radius:b.r,kind:b.kind,
@@ -356,18 +358,31 @@ function keepsakes(root,make,paint){
  }
  const mail=Array.from({length:3},(_,i)=>{
   const b=make(0,0,0,'gift')
-  b.note=letter();b.child=i;b.sent=-1e5
+  b.note=b.letter=letter();b.child=i;b.sent=-1e5
   return b
  })
  const charms=[]
- let received=0
+ let received=progress.letters
+ for(let n=max(0,received-12);n<received;n++){
+  const x=491+(n%4-1.5)*38,y=214+Math.floor((n%12)/4)*31
+  charms.push({note:letter(),x,y,sx:x,sy:y,t:-10})
+ }
  function locate(note,x,y,z,k){
   const s=1-z/focal
   note.position.set(x*s,525+(y-525)*s,z);note.scale.setScalar(s*k)
  }
  function receive(b){
-  b.sent=b.born;b.o.visible=b.note.visible=false;b.r=0
+  b.sent=b.born;b.o.visible=b.note.visible=false
+  if(b.gift!==undefined){
+   // A keepsake goes to the mobile instead of the wall.
+   collectCharm('festival',b.gift,b.x,b.y,241,b.r*.55)
+   b.note=b.letter;b.gift=undefined;b.r=0
+   lastDelivery={x:360,y:b.y}
+   return
+  }
+  b.r=0
   const n=received++
+  progress.letters=received;persist()
   const note=charms.length<12?letter():charms.shift().note
   const x=491+(n%4-1.5)*38,y=214+Math.floor((n%12)/4)*31
   charms.push({note,x,y,sx:b.x,sy:b.y,t:now})
@@ -377,6 +392,16 @@ function keepsakes(root,make,paint){
   for(const b of mail){
    const start=4.5+10.5*b.child,t=now-start
    b.born=start+31.5*Math.floor(t/31.5)
+   if(b.seen!==b.born){
+    // Each new bubble carries a letter, or a keepsake that has been earned.
+    b.seen=b.born
+    if(b.gift!==undefined){b.note.visible=false;b.note=b.letter;b.gift=undefined}
+    const id=charmDue('festival')
+    if(id>=0&&!mail.some(q=>q.gift!==undefined)){
+     b.gift=id;b.note.visible=false
+     b.note=charmModel('festival',id);root.add(b.note)
+    }
+   }
    const age=now-b.born
    b.note.visible=b.o.visible=age<9.5&&b.sent!==b.born
    if(!b.o.visible){b.r=0;continue}
@@ -386,6 +411,11 @@ function keepsakes(root,make,paint){
    b.y=mix(origin.y,349,u)-71*sin(PI*age/9.5)
    b.r=(4+35*smooth(age/1.9))*(1-smooth((age-8.65)/.85))
    paint(b,b.r,241)
+   if(b.gift!==undefined){
+    locateCharm(b.note,b.x,b.y,241,b.r*.55)
+    b.note.rotation.set(.16*sin(age*1.3),age*1.15,.12*sin(age*1.7))
+    continue
+   }
    locate(b.note,b.x,b.y,241,b.r/39)
    b.note.rotation.set(.18*sin(age*1.4),.42*cos(age*1.21),.18*sin(age*1.8))
   }
