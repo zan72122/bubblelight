@@ -5395,7 +5395,10 @@ function updateNight(){
  const shown=nightDone?smooth((age-5.6)/1.4):1-smooth((now-sleepAt)/.9)
  const wake=smooth((now-moonWake)/.25)*(1-smooth((now-moonWake-3.4)/.8))
  moonU.wake.value=wake
- moonSize=38*shown*(1+.24*wake+.035*sin(now*2.2))
+ // A waiting moon gives two small hops now and then: an invitation without words.
+ const beat=nightDone&&age>11&&now-moonWake>6?(age-11)%6.5:9
+ const hop=.15*gauss((beat-.45)/.2)+.09*gauss((beat-1)/.18)
+ moonSize=38*shown*(1+.24*wake+.035*sin(now*2.2)+hop)
  moonBall.scale.setScalar(max(.001,moonSize))
  moonBall.visible=moonSize>.5
  for(const b of [held,...flying])if(b?.hue===7){
