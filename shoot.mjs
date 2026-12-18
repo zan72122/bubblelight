@@ -5,7 +5,9 @@ import {execFileSync} from 'node:child_process'
 import {fileURLToPath} from 'node:url'
 import assert from 'node:assert/strict'
 const require=createRequire(import.meta.url)
-const {chromium}=require(homedir()+'/workspace/wp-tools/node_modules/playwright')
+// Prefer the original workstation's copy; fall back to a globally installed Playwright.
+let chromium
+try{({chromium}=require(homedir()+'/workspace/wp-tools/node_modules/playwright'))}catch{({chromium}=require('playwright'))}
 process.chdir(fileURLToPath(new URL('.',import.meta.url)))
 const env={...process.env}
 let dir
