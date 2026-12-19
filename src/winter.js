@@ -320,6 +320,7 @@ function goScene(name){
   }
  }
  for(const b of [...resting,...sliding])b.o.visible=winter
+ if(winter)renewSnowman()
  captureTick=-1;last=null;sample=frames=fps=0;clockU.value=now
  return true
 }

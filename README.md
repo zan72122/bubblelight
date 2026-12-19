@@ -10,29 +10,33 @@
 
 シーン切替は goScene("tower" / "winter" / "festival")、画面上のランタンからも切り替わる。
 
-## 続けて遊ぶ仕組み(拡充)
+## ひと晩の流れ(第2次拡充)
 
-- 保存: 灯した家、窓の色、夜の数、おまもり、氷の玉、手紙などを localStorage に残す。次に開くと前のまま始まる
-- 夜のくり返し: 361軒を灯しきると花火が上がって夜の星が1つ生まれる。月を2回タップすると灯りが空へ昇り、新しい夕方が始まる
-- 色あかり: 夜を1つ終えるたびに玉の色が1つ増える。星をタップして色を選び、色の玉で窓を塗る。7夜で星が王冠の星座になる
-- おまもり: 配達・着地・光の雨の回数に応じて、お返しの玉に入って届く立体の飾り。季節ごとに6種、空のモビールに掛かる
-- つながり: 冬に橋をくぐった氷の玉は夕方と祭りの川を流れる灯りに、祭りの光の雨は塔の夜空の流れ星になる
+- 二層の灯り: 一度灯した家は塗った色のまま弱い「残り火」で灯り続ける。その晩に届けた本気の灯りは、夕日の玉を押した時だけ粒になって空へ昇り、残り火へ戻る
+- ひと晩(標準約100秒): 毎晩違う3つの街角が小玉の列で呼ぶ(同時に2つまで)→ 玉を届けると町が目覚め、塔のつたのつぼみが咲いてお返しの形が入る → 3町が帯になって塔へ集まる → 長押しで特大の玉(その晩1回)、割ると形の花火と光の雨で王国中が塗った色のまま灯り、今夜の星になる → お城から宝の玉が昇り、割ると手すりの枠にはまる(1晩1つ・重複なし・全18種) → たねの玉を好きな所へ落とすと次の晩に芽が育っている(8種・最大12)
+- 助け舟: 届かない街角は列が太くなり、小玉が寄り、やがて小さく灯る。完全放置では町は目覚めない。初めての晩だけ見本の灯りが少し出る
+- 宝の働き: 枠の宝に触れると、次の玉がその色になり中に宝の形が入る。割るとその形の花火になる
+- 祭り(C): 指でなぞると、なぞった所の小玉が集まる。残り火が多いほど町から昇る小玉が増える。塔で受け取った形が祭りの玉の中身になり、割ると形の花火。その祭りの最初の山場で星座が1枚ずつ自動で結ばれ(6枚、7回目は月の王冠)、手紙の玉が宝を運んでくる
+- 冬(B): 凍った玉が波止場の雪の大・中・小のくぼみに収まって雪だるまになる(順番違いは入れ替わって収まる、乗るたびに小物が付く)。頭が乗ると朝日が稜線を越え、氷の玉が順に金色に光る。凍った玉に触ると結晶のきらめきが隣へ伝わる。雪だるまは次の冬にも立つ(5体まで)
+- 季節のランタン: 初めて晩を終えると祭りの、3回終えると冬のランタンが揺れて誘う(鍵はかけない)
+- 保存: localStorage の版つきキー1つ(akari-save-v2)。旧2系統(akari-save-v1 / akari-memory-v1)は初回に取り込む。書くのは区切りだけ(宝が入った時、芽を置いた時、色を塗った後、晩が終わった時)
 
-くわしくは EXPANSION_RESULT.md。URL の末尾に `#reset` を付けて開くと保存を消して初回から始まる。
+くわしくは EXPANSION2_RESULT.md(第1次拡充は EXPANSION_RESULT.md)。URL の末尾に `#reset` を付けて開くと保存を消して初回から始まる。
 
 ## ビルドと検証
 
 - `./build.sh` — g++ の bake でライティングを焼き込み、src/ と vendor/three.module.min.js を単一ファイル `dist/index.html` に生成する
 - `node shoot.mjs` — Playwright(Chromium)で実画面を撮影し、エラー・外部リクエスト・基本動作を検証する(node_modules は ~/workspace/wp-tools/node_modules を参照し、無ければグローバル導入の playwright を使う)
-- `./shoot-all.sh [並列数]` — 全22試験(既存17 + 拡充の --keep / --night / --crown / --winter-keep / --festival-keep)をまとめて実行し、shots/logs/summary.txt に結果を出す
+- `./shoot-all.sh [並列数]` — 全28試験(既存17 + 拡充の --keep / --night / --crown / --winter-keep / --festival-keep + 第2次拡充の --evening / --evening-fast / --evening-slow / --evening-idle / --evening-two / --save)をまとめて実行し、shots/logs/summary.txt に結果を出す
 
 ## 主なファイル
 
-- `src/` — engine / save / princess / kingdom / bubbles / frost / winter / fair / festival / treasure / game、page.html、C++ bake(bake.cpp)。save は保存と読み込み、treasure は夜・星・月・色あかり・おまもり・シーン間のつながり
+- `src/` — engine / save / princess / kingdom / bubbles / frost / winter / fair / festival / treasure / marvels / evening / game、page.html、C++ bake(bake.cpp)。save は保存・移行と専用乱数、treasure は宝の枠・星・形の花火・シーン間のつながり、evening はひと晩の進行役(状態機械)、marvels は芽・星座・雪だるま
 - `TECH.md` — 技術条件の正本(真の3Dのみ、HDR/GI、C++ 焼き込み)
 - `BRIEF.md / BRIEF_B.md / BRIEF_C.md` — 各シーンの制作ブリーフ
 - `EXPANSION.md` — ゲーム内容の拡充ブリーフ
 - `EXPANSION_RESULT.md` — 拡充で増やした遊びと、遊びごとに「何が残り、次をどう変えるか」。画面写真は `expansion/`
+- `EXPANSION2.md / EXPANSION2_RESULT.md` — 第2次拡充の設計と結果
 - `PROGRESS.md / REPORT.md / RESEARCH.md` — 制作経緯と検証記録
 - `reference/benchmark_*.jpg` — 各シーンの原画(画質の物差し)
 

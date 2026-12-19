@@ -5,7 +5,8 @@ jobs=${1:-3}
 mkdir -p shots/logs
 trials=(main --idle --delivery --acting --quay --face --winter-blow --winter-land --winter-idle --winter-switch --winter \
  --festival --festival-idle --festival-fire --festival-switch --festival-winter --festival-play \
- --keep --night --crown --winter-keep --festival-keep)
+ --keep --night --crown --winter-keep --festival-keep \
+ --evening --evening-fast --evening-slow --evening-idle --evening-two --save)
 run(){
  local t=$1 arg=$1
  [ "$t" = main ] && arg=

@@ -110,7 +110,6 @@ function frame(ms){
   const rise=sunriseU.value
   sun.intensity=3.21+1.3*rise;blue.intensity=1.14;soft.intensity=.86+.3*rise;hearth.intensity=12500
   updateStreetAnimation()
-  updateSnowman()
  }else{
   let night=nightU.value=eveningSky()
   starMat.color.setRGB(.04+night*.46,.054+night*.51,.082+night*.61)
@@ -122,7 +121,7 @@ function frame(ms){
  }
  if(!festival)updateFilm()
  eveningScene(!winter&&!festival)
- updateSprouts()
+ updateSprouts();updateSnowman()
  if(!winter&&!festival)updateEvening()
  updateTreasure()
  bgmTick()

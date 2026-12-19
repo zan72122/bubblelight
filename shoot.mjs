@@ -72,15 +72,21 @@ try{
    charms:{tower:sixCharms,winter:[0,1,2],festival:[0,1,2,3]},deeds:{tower:31,winter:8,festival:14},
    ice:[[147,5,576,6,0],[167,5.4,598,7,0],[187,5,577,5.5,0],[207,5,596,6.4,0]],bridge:5,letters:14,climaxes:4,merges:9,pops:31}
  }[trialName]
+ // Saves of the current version for trials that start after an evening.
+ const current={
+  // One evening is done: every house keeps an ember and three shapes came back.
+  '--festival-keep':{v:2,n:361,nights:1,ember:'1'.repeat(361),treasures:[2],shapes:[0,2,4],flowers:[5,1,2]}
+ }[trialName]
  const evening=trialName.startsWith('--evening'),saveTrial=trialName==='--save'
  // A browser that refuses storage altogether (private mode, policies).
  if(saveTrial)await page.addInitScript(()=>{
   if(location.search==='?deny')Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new DOMException('denied','SecurityError')}})
  })
- if(stored)await page.addInitScript(([key,text])=>{
-  if(sessionStorage.getItem('akari-seeded'))return
+ if(stored||current)await page.addInitScript(([key,text])=>{
+  // Seed once: a reload must find what the game itself saved.
+  if(sessionStorage.getItem('akari-seeded')||localStorage.getItem(key)!==null)return
   sessionStorage.setItem('akari-seeded','1');localStorage.setItem(key,text)
- },['akari-save-v1',JSON.stringify(stored)])
+ },current?['akari-save-v2',JSON.stringify(current)]:['akari-save-v1',JSON.stringify(stored)])
  await page.goto(new URL('dist/index.html',import.meta.url).href,{timeout:90000})
  const shot=async (sec,name)=>{
   const {state,data}=await page.evaluate(([s,n])=>drawAt(s,n),[sec,!!name])
@@ -199,32 +205,53 @@ try{
    assert(!(await page.evaluate(()=>__akari.pop(-1))))
   }
   if(trial==='--festival-keep'){
-   assert(initial.charms.festival===0&&initial.decorations===0&&initial.showers===0)
-   await tap(initial.bubbles.find(b=>b.kind==='gift'&&b.visible))
-   assert.equal((await state()).decorations,1)
-   // One shower over the square earns the first festival keepsake.
-   const big=await shot(5)
-   await tap(big.bubbles.find(q=>q.ready))
-   const fire=await shot(5.7)
-   assert(fire.climaxes===1&&fire.showers===1&&fire.deeds.festival===1)
-   const offered=await shot(21.5,'festival-keep-gift')
-   const gift=offered.bubbles.find(b=>b.kind==='gift'&&b.visible)
-   assert(gift)
+   // The festival after one evening. Its ribbon carries a film for every
+   // ember, the balls carry the shapes of the evening, and the first climax
+   // draws a constellation and sends a treasure with the mail.
+   assert(initial.embers===361&&initial.rising>=900&&initial.constellations===0&&initial.fairs===0)
+   assert.deepEqual(initial.bubbles.find(b=>b.kind==='collected').shapes,[0])
+   let t=0,s=initial
+   for(;t<5;t+=.5)s=await shot(t)
+   // A finger drawn through the ribbon gathers what it passes; nothing has to be aimed.
+   const before=s.collected
+   await input('down',470,720)
+   for(let i=1;i<=12;i++){await input('move',470+i*12,720-i*38);s=await shot(t=+(t+.05).toFixed(2))}
+   await input('up',614,264)
+   const traced=await shot(t+=.5,'festival-keep-trace')
+   assert(traced.collected-before>=3&&traced.collected-before<=8,'a trace gathers a handful, never the whole ribbon')
+   assert(traced.bubbles.filter(b=>b.kind==='collected').every(b=>b.shapes.length<=3))
+   // The balls meet at home; the last one is popped above the square.
+   let ball=null
+   for(let i=0;i<60&&!s.climaxes;i++){
+    s=await shot(t+=.5)
+    const r=s.bubbles.find(b=>b.ready),left=s.bubbles.filter(b=>b.kind==='collected').length
+    if(r&&(left===1||i>30)){ball=r;await tap(r);s=await shot(t+=.1,'festival-keep-fire')}
+   }
+   assert(s.climaxes===1&&s.drawing===0&&s.festivalGift>=12&&s.festivalGift<18)
+   assert.deepEqual([...ball.shapes].sort(),[0,2,4],'the three shapes of the evening open as fireworks')
+   const id=s.festivalGift
+   const drawn=await shot(t+=4.5,'festival-keep-sky')
+   assert(drawn.skyStars.length===7&&drawn.skyStars.every(q=>q.lit),'the constellation joins by itself')
+   // A star answers a touch with a glow.
+   await tap(drawn.skyStars[3])
+   const answered=await state()
+   assert.equal(answered.climaxes,1)
+   // The mail brings the treasure; a touch hangs it on the mobile.
+   let gift=null
+   for(let i=0;i<60&&!gift;i++){s=await shot(t+=.5);gift=s.bubbles.find(b=>b.kind==='gift'&&b.treasure===id&&b.radius>20)}
+   assert(gift,'the treasure comes with the mail')
+   await shot(t,'festival-keep-gift')
    await tap(gift)
-   const taken=await shot(22.2,'festival-keep-flight')
-   assert(taken.charms.festival===1&&taken.decorations===1)
-   const hung=await shot(25,'festival-keep-mobile')
-   assert.equal(hung.keepsakes.length,1)
-   const before=hung.airborne
-   await tap(hung.keepsakes[0])
-   assert.equal((await state()).airborne,before)
-   assert(await page.evaluate(()=>__akari.save()))
+   const hung=await shot(t+=4,'festival-keep-mobile')
+   assert(hung.treasures.includes(id)&&hung.fairs===1&&hung.sky===1&&hung.saves>=1)
+   assert(hung.keepsakes.some(k=>k.treasure===id))
    await page.reload()
    const tower=await shot(0)
-   assert(tower.scene==='tower'&&tower.charms.festival===1&&tower.letters===1&&tower.showers===1)
+   assert(tower.scene==='tower'&&tower.fairs===1&&tower.sky===1&&tower.treasures.includes(id))
    assert(await page.evaluate(()=>goScene('festival')))
    const back=await shot(1,'festival-keep-return')
-   assert(back.decorations===1&&back.keepsakes.length===1&&back.climaxes===0)
+   assert(back.constellations===1&&back.skyStars.length===7&&back.skyStars.every(q=>q.lit)&&back.climaxes===0)
+   assert(back.keepsakes.some(k=>k.treasure===id))
   }
   assert.deepEqual(errors,[])
   await writeFile('shots/'+trial.slice(2)+'.json',JSON.stringify(states,null,2))
@@ -326,26 +353,52 @@ try{
  }
  if(process.argv[2]==='--winter-keep'){
   const state=()=>page.evaluate(()=>__akari.state())
-  assert(initial.charms.winter===0&&initial.bridge===0&&initial.floats===0)
+  const tap=async({x,y})=>{await input('down',x,y);await input('up',x,y)}
+  assert(initial.treasures.length===0&&initial.bridge===0&&initial.snowman===0&&initial.kept===0&&initial.hollows.length===3)
   // Send the first bubble down the river and leave the rest to settle.
   const b=initial.bubbles[0]
   await input('down',b.x,b.y);await input('move',680,776);await input('up',680,776)
-  // Step through the landing so the gift is born on its own frame.
-  for(let t=8;t<13.4;t+=.5)await shot(t)
-  const offered=await shot(14.4,'winter-keep-gift')
-  assert(offered.deeds.winter>=1&&offered.gifts.length===1&&offered.sliding===1)
-  await input('down',offered.gifts[0].x,offered.gifts[0].y);await input('up',offered.gifts[0].x,offered.gifts[0].y)
-  const taken=await shot(15.1)
-  assert(taken.charms.winter===1&&taken.gifts.length===0)
-  const through=await shot(18.5,'winter-keep-mobile')
+  let t=0,s=initial
+  for(t=.5;t<13.4;t+=.5)s=await shot(t)
+  // Three breaths, small first, then big, then middle, freeze on the quay.
+  // Each settles in the hollow of its size and the parts swap places.
+  for(const sec of [.6,2,1.2]){
+   const parts=s.snowman
+   await input('down',501,428)
+   for(let k=0;k<sec-1e-6;k+=.5)s=await shot(t+=Math.min(.5,sec-k))
+   await input('up',501,428)
+   for(let i=0;i<40&&s.snowman===parts;i++)s=await shot(t+=.5)
+   assert.equal(s.snowman,parts+1)
+  }
+  const stack=s.stack
+  assert(stack[0]>stack[1]&&stack[1]>stack[2],'big at the bottom, small on top')
+  for(let i=0;i<20&&!s.snowmanDone;i++)s=await shot(t+=.5)
+  assert(s.snowmanDone)
+  await shot(t+=1.5,'winter-keep-sunrise')
+  const sun=await shot(t+=3,'winter-keep-gold')
+  assert(sun.sunrise>.9&&sun.gilded>=3,'the sun rises and the ice bubbles turn gold')
+  let gift=null
+  for(let i=0;i<30&&!gift;i++){s=await shot(t+=.5);gift=s.gifts[0]}
+  assert(gift&&gift.treasure>=6&&gift.treasure<12)
+  await shot(t,'winter-keep-gift')
+  await tap(gift)
+  const taken=await shot(t+=.7)
+  assert(taken.gifts.length===0)
+  const through=await shot(t+=4,'winter-keep-mobile')
   assert(through.throughBridge===1&&through.bridge===1&&through.settled>=4&&through.keepsakes.length===1)
-  assert(await page.evaluate(()=>__akari.save()))
+  assert(through.mornings===1&&through.snowmen===1&&through.treasures.includes(gift.treasure)&&through.saves>=1)
+  // A frozen bubble passes a crystal shimmer on to its neighbours.
+  const garden=through.onSnow.filter(q=>q.y>760).sort((p,q)=>p.x-q.x)[0]
+  await tap(garden)
+  const chain=await shot(t+=.4,'winter-keep-chain')
+  assert(chain.shimmering>=2)
   await page.reload()
   // The ice bubble that passed the bridge is now a light on the evening river.
   const evening=await shot(0,'winter-keep-river')
-  assert(evening.scene==='tower'&&evening.floats===1&&evening.charms.winter===1)
+  assert(evening.scene==='tower'&&evening.lanterns.length===1&&evening.treasures.includes(gift.treasure)&&evening.mornings===1)
   assert(await page.evaluate(()=>goScene('winter')))
   const morning=await shot(1,'winter-keep-return')
+  assert(morning.kept===1&&morning.snowman===0&&morning.hollows.length===3,'the snowman of yesterday still stands')
   assert(morning.settled>=through.settled&&morning.keepsakes.length===1&&morning.popped===0)
   assert.deepEqual(errors,[])
   await writeFile('shots/winter-keep.json',JSON.stringify(states,null,2))
@@ -570,7 +623,7 @@ try{
   async function standardEvening(limit,shots='',sunset=false){
    const served=new Set(),start=t-s.session.t
    for(const k in marks)delete marks[k]
-   let gatherSeen=null,clock=s.session.t,giantDone=false,giantTapped=false,giftTapped=false
+   let gatherSeen=null,clock=s.session.t,giantDone=false,giantTapped=false,giftTapped=false,seedDone=false
    while(t-start<limit){
     watch()
     const ss=s.session
@@ -590,6 +643,15 @@ try{
     if(ss.giant?.ready&&!giantTapped){giantTapped=true;await tap(ss.giant.x,ss.giant.y);await step(1.5,shots+'evening-burst');continue}
     const gift=s.gifts[0]
     if(gift&&!giftTapped&&ss.burstAt!==null&&t-ss.burstAt>=10){giftTapped=true;await tap(gift.x,gift.y);await step(1.5,shots+'evening-treasure');continue}
+    // The seed is carried with the finger to a street of the right bank and let go.
+    if(s.seed&&!seedDone){
+     seedDone=true
+     const p=s.seed,to={x:760,y:640}
+     await input('down',p.x,p.y)
+     for(let i=1;i<=6;i++)await input('move',p.x+(to.x-p.x)*i/6,p.y+(to.y-p.y)*i/6)
+     await input('up',to.x,to.y)
+     await step(.5,shots+'evening-seed');continue
+    }
     if(ss.orb&&marks.orbSeen===undefined){note('orbSeen',ss.t);await step(.5,shots+'evening-orb');continue}
     if(ss.orb&&ss.t-marks.orbSeen>=4&&sunset){await tap(ss.orb.x,ss.orb.y);await step(.5);continue}
     await step(.5)
@@ -608,6 +670,8 @@ try{
    assert(end.frames.filter(f=>f.full).length===1&&end.session.buds.every(b=>b>=0))
    assert(end.litHouses===end.totalHouses&&end.embers>100&&end.saves>=1)
    assert(end.session.orb&&end.stars.length===1)
+   assert(end.sprouts.length===1&&!end.sprouts[0].grown,'the seed is planted tonight')
+   assert(end.invites[0]>.5&&end.invites[1]===0,'after the first evening the festival lantern sways; winter waits for three')
    // Touching the treasure in its frame stamps the next bubble.
    const frame=end.keepsakes[0]
    await tap(frame.x,frame.y)
@@ -619,6 +683,7 @@ try{
    const back=await shot(0,'evening-return')
    assert(back.nights===1&&back.treasures.length===1&&back.embers===end.embers&&back.litHouses===0&&back.stars.length===1)
    assert(back.session.night===1&&back.session.order.join()!==initial.session.order.join())
+   assert(back.sprouts.length===1&&back.sprouts[0].grown&&back.sprouts[0].kind===end.sprouts[0].kind,'the sprout has grown by the next evening')
    states.marks=marks
   }
   if(trialName==='--evening-fast'){
@@ -683,11 +748,13 @@ try{
    plans.push(s.session)
    const second=await step(.5,'evening-two-start')
    assert(second.embers>100&&second.litHouses<second.embers,'tonight returned to the embers')
+   assert(second.sprouts.length===1&&second.sprouts[0].grown,'the seed of the first evening has grown')
    await standardEvening(130,'b-',true)
    const [a,b]=plans
    const differ=[a.order.join()!==b.order.join(),a.shapes.join()!==b.shapes.join(),a.treasure!==b.treasure]
    assert(differ.filter(Boolean).length>=3,'calls, shapes and treasure change between nights')
    assert(s.nights===2&&s.treasures.length===2&&s.stars.length===2)
+   assert(s.sprouts.length===2&&s.sprouts[0].grown&&!s.sprouts[1].grown)
    states.plans=plans.map(p=>({order:p.order,shapes:p.shapes,treasure:p.treasure}))
   }
   assert.deepEqual(errors,[])

@@ -576,10 +576,11 @@ function touchOrb(p){
 
 // ---- season lanterns: an invitation, never a lock ----
 const lanternInvite=[{o:seasonLanterns[1],from:1,pivot:58,home:seasonLanterns[1].position.clone()},{o:seasonLanterns[0],from:3,pivot:-78,home:seasonLanterns[0].position.clone()}]
-function updateInvites(){
+function updateInvites(dt){
  for(const [i,l] of lanternInvite.entries()){
   const invited=progress.nights>=l.from&&(ev.phase==='free'||ev.phase==='sleep')&&!winter&&!festival
-  l.amp=mix(l.amp??0,invited?1:0,.04)
+  // Eases in over about two seconds, whatever the frame rate.
+  l.amp=mix(l.amp??0,invited?1:0,1-exp(-dt*1.2))
   const a=l.amp*(.12*sin(now*2.3+i*1.4)+.04*sin(now*5.1+i))
   l.o.rotation.z=a
   l.o.position.set(l.home.x+l.pivot*sin(a),l.home.y+l.pivot*(1-cos(a)),l.home.z)
@@ -639,7 +640,7 @@ function updateEvening(){
  updateDews()
  updateDressed()
  updateOrb()
- updateInvites()
+ updateInvites(dt)
  updateSleepMotes()
  updateSeed()
  for(const [k,m] of ev.shapesIn.entries()){
@@ -756,8 +757,8 @@ function eveningState(){
   holdingGiant:!!held?.giant,burstAt:ev.burstAt===Infinity?null:+ev.burstAt.toFixed(2),
   treasureAt:ev.treasureAt===Infinity?null:+ev.treasureAt.toFixed(2),
   orb:orb.r>20?{...screen(orb.x,orb.y),radius:orb.r}:null,sky:+nightU.value.toFixed(3)},
-  dews:dews.map(d=>({...screen(d.x,d.y),hue:d.hue})),flowers:progress.flowers.length,
-  seed:seedBall&&!seedBall.fall&&seedBall.r>20?{...screen(seedBall.x,seedBall.y),radius:seedBall.r}:null,
+  dews:dews.map(d=>({...screen(d.x,d.y),hue:d.hue})),flowers:progress.flowers.length,invites:lanternInvite.map(l=>+(l.amp??0).toFixed(2)),
+  seed:seedBall&&!seedBall.fall&&now-seedBall.born>1?{...screen(seedBall.x,seedBall.y),radius:seedBall.r}:null,
   sprouts:sprouts.map(p=>{const q=townToPlay(p.s[0],12,-p.s[1]);return {kind:p.s[2],night:p.s[3],grown:sproutGrown(p.s),...screen(q.x,q.y)}})}
 }
 

@@ -104,6 +104,8 @@ function sproutsRebuild(){
  for(const s of progress.sprouts)buildSprout(s)
 }
 function updateSprouts(){
+ sproutLayer.visible=!winter&&!festival
+ if(!sproutLayer.visible)return
  for(const [i,p] of sprouts.entries()){
   const grown=sproutGrown(p.s)
   p.big.visible=grown;p.small.visible=!grown
@@ -179,9 +181,11 @@ function updateSeed(){
   return
  }
  const age=now-s.born
+ s.dt=max(0,min(.2,now-(s.last??now)));s.last=now
  if(!s.drag){
   const u=smooth(age/3)
-  s.x=mix(s.x,s.hx+30*sin(age*.5),.02+.05*u);s.y=mix(s.y,s.hy+14*sin(age*.8),.02+.05*u)
+  const k=1-exp(-(s.dt??0)*(1.2+3*u))
+  s.x=mix(s.x,s.hx+30*sin(age*.5),k);s.y=mix(s.y,s.hy+14*sin(age*.8),k)
  }
  s.r=34*smooth(age/1.2)*(1+.04*sin(age*2.6))
  place(s.b,s.x,s.y,280,s.r,.1,.7)
@@ -353,7 +357,8 @@ function updateFestivalSky(){
 // A touched star answers with a glow.
 function touchSkyStar(p){
  const shown=skyShown()
- let best=null,dist=44
+ // Every star is at least a fingertip wide.
+ let best=null,dist=50
  for(let k=0;k<shown;k++)pose(pictures[k],now,0).forEach(([x,y],i)=>{
   const d=Math.hypot(x-p.x,y-p.y)
   if(d<dist&&(k!==skyPlan.drawing||now>=starAt(k,i))){dist=d;best={k,i,x,y}}
@@ -378,6 +383,9 @@ const snowSite={x:192,d:700}
 const hollows=[{x:-26,d:0,r:11.5},{x:-1,d:4,r:9.2},{x:21,d:8,r:7.2}]
 const snowman={parts:[],reserved:0,stackAt:Infinity,sunAt:Infinity,done:false,extras:[],dents:[]}
 const sunriseU={value:0}
+// Things of the snowman live only in the winter morning.
+const snowLayer=group(art)
+snowLayer.visible=false
 function snowmanWants(b){return winter&&b.mine&&!snowman.done&&snowman.parts.length+snowman.reserved<3}
 // The hollow a landing part takes; parts are re-sorted by size each time.
 function snowmanSite(b,radius){
@@ -411,7 +419,7 @@ function addSnowExtra(k){
   for(const s of [-1,1])bead(g,snowMats.coal,s*.3,.28,.88,.1)
   cyl(g,snowMats.hat,0,1,0,.62,.62,.08,16);cyl(g,snowMats.hat,0,1.32,0,.42,.45,.62,16)
  }
- art.add(g)
+ snowLayer.add(g)
  snowman.extras.push({g,k,born:now})
  delightAt=now
 }
@@ -419,7 +427,7 @@ function addSnowExtra(k){
 function buildDents(){
  const dentMat=mat(0x8aa4d0,.9)
  for(const h of hollows){
-  const o=ell(art,dentMat,0,0,0,1,.18,1)
+  const o=ell(snowLayer,dentMat,0,0,0,1,.18,1)
   snowman.dents.push({o,h})
  }
 }
@@ -443,6 +451,7 @@ function partPlace(p){
  return {x,y,d}
 }
 function updateSnowman(){
+ snowLayer.visible=winter
  if(!winter)return
  if(!snowman.dents.length)buildDents()
  for(const [i,{o,h}] of snowman.dents.entries()){
@@ -484,14 +493,26 @@ function sunUp(){
  progress.snowmen.push(snowman.parts.map(p=>+p.b.site.r.toFixed(2)).sort((a,b)=>b-a))
  progress.snowmen=progress.snowmen.slice(-MAX_SNOWMEN)
  const id=chooseTreasure('winter',nightRandom(progress.mornings,1))
- if(id>=0)spawnGift(id,now+5,{ox:top.x,oy:top.y},{hx:330,hy:330,wait:6,onOpen:()=>{progress.mornings++;flushSave()}})
- else{progress.mornings++;flushSave()}
+ const opened=()=>{progress.mornings++;snowman.opened=true;flushSave()}
+ if(id>=0)spawnGift(id,now+5,{ox:top.x,oy:top.y},{hx:330,hy:330,wait:6,onOpen:opened})
+ else opened()
+}
+// The next visit is a new morning: today's snowman joins the kept ones.
+function renewSnowman(){
+ if(!snowman.done||!snowman.opened)return
+ for(const b of [...resting])if(b.snowman){resting.splice(resting.indexOf(b),1);b.snowman=false;recycle(b)}
+ for(const e of snowman.extras)e.g.removeFromParent()
+ for(const h of keptSnow)h.removeFromParent()
+ keptSnow.length=0
+ Object.assign(snowman,{parts:[],reserved:0,stackAt:Infinity,sunAt:Infinity,done:false,extras:[],opened:false})
+ sunriseU.value=0
+ standKeptSnowmen()
 }
 // Snowmen of earlier mornings stand along the quay.
 const keptSnow=[]
 function standKeptSnowmen(){
  progress.snowmen.forEach((radii,i)=>{
-  const x=snowSite.x+52+i*24,d=snowSite.d+14+10*(i%2)
+  const x=snowSite.x-44+i*22,d=snowSite.d+44+8*(i%2)
   let y=0
   for(const [k,r] of radii.entries()){
    const b=glass(r)
@@ -511,13 +532,13 @@ function standKeptSnowmen(){
   const top=radii.at(-1),p=iceProjection(x,y-top*.85,d),k=(focal-p.z+40)/focal
   hat.position.set(p.x*k,525+(p.y-525)*k,p.z+30)
   hat.scale.set(top*p.scale*k,-top*p.scale*k,top*p.scale*k)
-  art.add(hat);keptSnow.push(hat)
+  snowLayer.add(hat);keptSnow.push(hat)
  })
  if(resting.length)contactShadows()
 }
 // A touched frozen bubble sends a crystal shimmer to its neighbours.
 function touchFrost(p){
- const b=resting.filter(b=>Math.hypot(b.x-p.x,b.y-p.y)<max(48,b.size+14)).sort((a,c)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(c.x-p.x,c.y-p.y))[0]
+ const b=resting.filter(b=>Math.hypot(b.x-p.x,b.y-p.y)<max(50,b.size+14)).sort((a,c)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(c.x-p.x,c.y-p.y))[0]
  if(!b)return false
  const seen=new Set([b]),wave=[[b,0]]
  for(let i=0;i<wave.length&&wave.length<14;i++){
@@ -532,6 +553,9 @@ function touchFrost(p){
  return true
 }
 function snowState(){
- return {snowman:snowman.parts.length,snowmanDone:snowman.done,sunrise:+sunriseU.value.toFixed(3),
+ const stack=[...snowman.parts].sort((a,b)=>a.rank-b.rank).map(p=>+p.b.site.r.toFixed(1))
+ return {snowman:snowman.parts.length,snowmanDone:snowman.done,sunrise:+sunriseU.value.toFixed(3),stack,kept:keptSnow.length,
+  shimmering:resting.filter(b=>b.shimmer!==undefined&&now>=b.shimmer&&now-b.shimmer<1.2).length,
+  gilded:resting.filter(b=>b.u.gilt?.value>.3).length,
   snowmen:progress.snowmen.length,hollows:snowman.dents.filter(d=>d.o.visible).map(({h})=>{const p=iceProjection(snowSite.x+h.x,.6,snowSite.d+h.d);return screen(p.x,p.y)})}
 }
