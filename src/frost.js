@@ -95,8 +95,10 @@ const winterOptics=`
  ice+=vec3(.031,.074,.17)*frost*(.7+snow);
  ice+=vec3(1.,.462,.117)*edgeFire*3.9+vec3(.31,.42,.91)*skyStripe*vein*.41;
  ice+=vec3(1.6,1.85,2.)*step(.001,tear)*exp(-opening*42.);
+ // The morning sun catches each ice bubble in turn.
+ ice+=vec3(1.,.64,.2)*gilt*(.55+1.9*rim+1.3*band+.8*vein);
  shell=ice;
- alpha=.39+.18*foam+pearl+edgeFire+.29*arc+shine+sun+.52*trail+.58*flare+frost*.69;
+ alpha=.39+.18*foam+pearl+edgeFire+.29*arc+shine+sun+.52*trail+.58*flare+frost*.69+gilt*(.25+.4*rim);
 `
 
 function launchIce(b,dx,dy){
@@ -148,6 +150,8 @@ function iceTarget(b){
   }
   if(roof)return roof
  }
+ // The child's own bubbles build the snowman first.
+ if(snowmanWants(b)){snowman.reserved++;return snowmanSite(b,radius)}
  // Reserve a hollow on the bank even if several bubbles land together.
  const n=gardenSlot++%22
  d=576+Math.floor(n/5)*22+3*sin(n*8.1)
@@ -166,7 +170,11 @@ function ground(b){
 function landIce(b){
  const s=b.site
  if(s.bridge)sliding.push(b)
- else{
+ else if(s.snow){
+  snowman.reserved--
+  resting.push(b)
+  snowmanLand(b)
+ }else{
   for(const o of resting){
    const {x,y,d,r}=o.site,distance=(r+s.r)*.93
    const h2=distance**2-(x-s.x)**2-(d-s.d)**2
@@ -174,9 +182,11 @@ function landIce(b){
   }
   ground(b)
   resting.push(b)
-  if(resting.length>60)recycle(resting.shift())
+  if(resting.length>60){
+   const old=resting.findIndex(o=>!o.snowman)
+   recycle(resting.splice(old,1)[0])
+  }
  }
- if(b.mine){progress.deeds.winter++;winterGift(s)}
  persist()
  b.o.geometry=smallFilm
  b.fern.geometry=fernShell(3)

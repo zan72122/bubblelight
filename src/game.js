@@ -22,15 +22,27 @@ canvas.addEventListener('pointerdown',e=>{
  }
  // Leave the wand clear for a rapid series of short puffs.
  let atWand=Math.hypot(p.x+124,p.y-536)<63
- let hit=flying.filter(b=>(!atWand||now-b.start>.72)&&Math.hypot(b.x-p.x,b.y-p.y)<max(35,b.size+11))
+ // Every target is at least a fingertip wide (about 15 mm on a tablet).
+ let hit=flying.filter(b=>(!atWand||now-b.start>.72)&&Math.hypot(b.x-p.x,b.y-p.y)<max(50,b.size+12))
   .sort((a,b)=>Math.hypot(a.x-p.x,a.y-p.y)-Math.hypot(b.x-p.x,b.y-p.y))[0]
- // Gifts, stars, the moon and keepsakes answer a touch before the wand does.
- if(!hit&&touchTreasure(p))return
+ // Gifts, lanterns, keepsakes, dews and the sunset bubble answer a touch
+ // before the wand does.
+ // The seed of the evening is carried by the finger and falls where it is let go.
+ if(!hit&&!winter&&seedAt(p)){
+  pointer={...p,id:e.pointerId,dx:0,dy:0,seed:true};holdSeed(p)
+  if(canvas.hasPointerCapture(e.pointerId)||e.isTrusted)canvas.setPointerCapture(e.pointerId)
+  return
+ }
+ if(!hit&&(touchTreasure(p)||touchEvening(p)||winter&&touchFrost(p)))return
  pointer={...p,id:e.pointerId,dx:0,dy:0,hit}
  if(hit)hit.drag=true
- else{
+ else if(wantsGiant()){
+  // After the three towns have answered, one long breath makes the giant.
+  held=makeGiant();held.down=now
+  inflateGiant(held,0)
+ }else{
   held=glass(1);held.down=now
-  if(!winter)tintBubble(held,pickedHue)
+  if(!winter){tintBubble(held,pickedHue);dressBubble(held)}
   inflate(held,0)
  }
  if(canvas.hasPointerCapture(e.pointerId)||e.isTrusted)canvas.setPointerCapture(e.pointerId)
@@ -38,9 +50,10 @@ canvas.addEventListener('pointerdown',e=>{
 function move(e){
  if(!pointer||e.pointerId!==pointer.id)return
  if(festival)return festivalWorld.move(pointer,finger(e))
+ if(pointer.seed)return holdSeed(finger(e))
  let p=finger(e),{hit}=pointer
  pointer.dx=p.x-pointer.x;pointer.dy=p.y-pointer.y
- if(hit&&Math.hypot(pointer.dx,pointer.dy)>10){
+ if(hit&&!hit.giant&&Math.hypot(pointer.dx,pointer.dy)>10){
   pointer.moved=true
   place(hit,p.x,p.y,320,hit.size,hit.u.age.value,1)
  }
@@ -49,12 +62,15 @@ canvas.addEventListener('pointermove',move)
 function end(e,cancel=false){
  if(!pointer||pointer.id!==e.pointerId)return
  if(!cancel)move(e)
- let {hit,dx,dy,moved}=pointer
+ let {hit,dx,dy,moved,seed}=pointer
  pointer=null
  if(festival)return festivalWorld.end(hit,moved,cancel)
+ if(seed){if(seedBall&&!seedBall.fall)letSeedFall();return}
  if(hit){
   hit.drag=false
-  if(!cancel&&!moved)pop(flying.indexOf(hit))
+  // The giant bubble only answers a touch; it can not be dragged.
+  if(hit.giant){if(!cancel)pop(flying.indexOf(hit))}
+  else if(!cancel&&!moved)pop(flying.indexOf(hit))
   else if(moved&&winter)aimIce(hit)
   else if(moved){
    let x=hit.x,y=hit.y
@@ -63,8 +79,12 @@ function end(e,cancel=false){
    drift(hit,now)
   }
  }else if(held){
-  if(cancel)recycle(held)
-  else{
+  if(cancel)held.giant?cancelGiant(held):recycle(held)
+  else if(held.giant){
+   inflateGiant(held,max(0,(now-held.down)*1000))
+   releaseBreath=smooth((now-held.down)*3);exhaleEnd=now
+   launchGiant(held)
+  }else{
    inflate(held,max(0,(now-held.down)*1000))
    release(held,abs(dx)>25?dx:0,abs(dy)>25?dy:0)
   }
@@ -86,11 +106,13 @@ function frame(ms){
  if(festival)festivalWorld.update()
  else if(winter){
   nightU.value=.16
-  sun.intensity=3.21;blue.intensity=1.14;soft.intensity=.86;hearth.intensity=12500
+  // The finished snowman brings the sun over the ridge.
+  const rise=sunriseU.value
+  sun.intensity=3.21+1.3*rise;blue.intensity=1.14;soft.intensity=.86+.3*rise;hearth.intensity=12500
   updateStreetAnimation()
+  updateSnowman()
  }else{
-  const dusk=.32+.68*smooth((now-duskAt)/39)
-  let night=nightU.value=mix(rewindFrom,dusk,smooth((now-rewindAt)/3.5))
+  let night=nightU.value=eveningSky()
   starMat.color.setRGB(.04+night*.46,.054+night*.51,.082+night*.61)
   stars.visible=night>=.32
   sun.intensity=2.28-.92*night;soft.intensity=.63-.32*night
@@ -99,7 +121,11 @@ function frame(ms){
   updateTown()
  }
  if(!festival)updateFilm()
+ eveningScene(!winter&&!festival)
+ updateSprouts()
+ if(!winter&&!festival)updateEvening()
  updateTreasure()
+ bgmTick()
  const breath=held?smooth((now-held.down)*3):releaseBreath*(1-smooth((now-exhaleEnd)/.36))
  animatePrincess(now,breath)
  if(winter)landscape.weather(breath)
@@ -118,7 +144,7 @@ function frame(ms){
 }
 window.__akari={
  goScene,
- state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...treasureState(),...(winter?iceState():{}),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
+ state:()=>festival?festivalWorld.state():({scene:winter?"winter":"tower",...treasureState(),...(winter?{...iceState(),...snowState()}:eveningState()),fps,errorCount,airborne:flying.length,popped,litHouses:winter?0:litHouses,totalHouses:homes.length,
  princess:{hairStrands},holding:held?.size||0,time:+now.toFixed(2),
  bubbles:flying.map(b=>({...screen(b.x,b.y),radius:b.size,age:b.u.age.value,...(winter?{freeze:b.u.growth.value,frozen:!!b.frozen}:{})})),
  returns:floaters.filter(f=>f.reply&&now>=f.born).length,
@@ -167,3 +193,17 @@ window.goScene=goScene
 renderer.info.autoReset=false
 if(location.hash)goScene(location.hash.slice(1))
 requestAnimationFrame(frame)
+// BGM (Lyria 4): files live next to index.html under audio/. Missing files stay silent.
+const bgm={tower:new Audio('audio/bgm_tower.mp3'),festival:new Audio('audio/bgm_festival.mp3')};
+for(const a of Object.values(bgm)){a.loop=true;a.volume=0;a.preload='none';a.addEventListener('error',()=>{})}
+let bgmArmed=false;
+addEventListener('pointerdown',()=>{bgmArmed=true});
+function bgmTick(){
+ const want=festival?'festival':'tower';
+ for(const k of Object.keys(bgm)){
+  const a=bgm[k],goal=(bgmArmed&&k===want)?.5:0;
+  a.volume+=(goal-a.volume)*.03;
+  if(bgmArmed&&k===want&&a.paused)a.play().catch(()=>{});
+  if(k!==want&&a.volume<.01&&!a.paused)a.pause();
+ }
+}

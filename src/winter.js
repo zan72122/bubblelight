@@ -6,12 +6,13 @@ function winterLandscape(){
  const lining=group(gown), wrist=group(hand)
  const swaps=[]
  function replace(o,material){swaps.push([o,o.material,material])}
- const dawn=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms:{tm:clockU},
- vertexShader:skyMat.vertexShader,fragmentShader:`varying vec3 dir;uniform float tm;
+ const dawn=new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms:{tm:clockU,sunrise:sunriseU},
+ vertexShader:skyMat.vertexShader,fragmentShader:`varying vec3 dir;uniform float tm,sunrise;
  ${noiseGL}
  void main(){
   vec3 d=normalize(dir);
-  vec2 offset=d.xy-vec2(.153,.192);
+  // When the snowman is finished the sun climbs over the ridge.
+  vec2 offset=d.xy-vec2(.153,.192+.075*sunrise);
   float r=length(offset);
   vec2 q=d.xy*vec2(14.,52.)+vec2(.014*tm,0.);
   float w=clouds(q*.47);
@@ -25,6 +26,8 @@ function winterLandscape(){
   sky+=vec3(.64,.37,.23)*exp(-abs(f-.51)*16.)*(.04+.72*glow);
   sky+=vec3(1.,.49,.104)*(2.71*exp(-52.*r)+9.*(1.-smoothstep(.009,.011,r)));
   if(d.y<.07)sky=vec3(.28,.37,.58);
+  sky*=1.+.06*sunrise;
+  sky+=vec3(1.,.56,.2)*sunrise*(.16*exp(-2.4*r)+.8*glow+1.6*exp(-30.*r));
   gl_FragColor=vec4(sky,1.);
  }`})
  replace(sky,dawn)
@@ -280,7 +283,7 @@ function goScene(name){
  const previous=festival?'festival':winter?'winter':'tower'
  if(name===previous)return true
  if(pointer)end({pointerId:pointer.id},true)
- dropGifts();cheerU.value=0
+ cheerU.value=0
  window.__akari.portrait(false);quayView=false;zoomView=null
  const save={now,seed,popped,exhaleEnd,releaseBreath,releasedPressure,lastDelivery,delightAt,
   flying:flying.splice(0),ruptures:ruptures.splice(0),floaters:floaters.splice(0),dust:dust.splice(0)}
@@ -299,7 +302,7 @@ function goScene(name){
   flying.push(...cached.flying);ruptures.push(...cached.ruptures);floaters.push(...cached.floaters);dust.push(...cached.dust)
   for(const b of [...flying,...ruptures])b.o.visible=true
  }else{
-  if(winter&&!iceRestored)restoreIce()
+  if(winter&&!iceRestored){restoreIce();standKeptSnowmen()}
   now=0;seed=9081;popped=0;exhaleEnd=delightAt=-10
   releaseBreath=releasedPressure=0;lastDelivery=null
   if(winter){

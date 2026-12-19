@@ -26,7 +26,10 @@ const page=await browser.newPage({viewport:idle||process.argv[2]==='--festival-i
 let errors=[],states={}
 page.on('pageerror',e=>{console.error(e);errors.push(String(e))})
 page.on('request',r=>{if(/^https?:/.test(r.url()))errors.push(r.url())})
-page.on('console',msg=>{if(msg.type()==='error')errors.push(msg.text());console.log(msg.text().slice(0,1300))})
+// The BGM files are optional and stay silent when missing; the browser still
+// reports the failed file load, which is the only console error allowed.
+const missingMusic=msg=>/ERR_FILE_NOT_FOUND|404/.test(msg.text())&&/\/audio\/bgm_(tower|festival)\.mp3$/.test(msg.location().url)
+page.on('console',msg=>{if(msg.type()==='error'&&!missingMusic(msg))errors.push(msg.text());console.log(msg.text().slice(0,1300))})
 await mkdir('shots',{recursive:true})
 try{
  // Advance the browser frame clock deterministically on slow software WebGL.
@@ -69,6 +72,11 @@ try{
    charms:{tower:sixCharms,winter:[0,1,2],festival:[0,1,2,3]},deeds:{tower:31,winter:8,festival:14},
    ice:[[147,5,576,6,0],[167,5.4,598,7,0],[187,5,577,5.5,0],[207,5,596,6.4,0]],bridge:5,letters:14,climaxes:4,merges:9,pops:31}
  }[trialName]
+ const evening=trialName.startsWith('--evening'),saveTrial=trialName==='--save'
+ // A browser that refuses storage altogether (private mode, policies).
+ if(saveTrial)await page.addInitScript(()=>{
+  if(location.search==='?deny')Object.defineProperty(window,'localStorage',{configurable:true,get(){throw new DOMException('denied','SecurityError')}})
+ })
  if(stored)await page.addInitScript(([key,text])=>{
   if(sessionStorage.getItem('akari-seeded'))return
   sessionStorage.setItem('akari-seeded','1');localStorage.setItem(key,text)
@@ -100,7 +108,7 @@ try{
  const face=process.argv[2]==='--face'
  const restore=face&&process.argv.includes("--restore")
  const grown=['--keep','--night','--crown'].includes(trialName)
- let initial=await shot(0,fest?process.argv[2].slice(2)+'-start':snow?(process.argv[2]==='--winter'?'winter-start':process.argv[2].replace(/^--/,'')):restore?"study-restore":delivery||acting||quay||face?null:idle?'idle-start':grown?trialName.slice(2)+'-start':process.argv[2]||'01-initial')
+ let initial=await shot(0,fest?process.argv[2].slice(2)+'-start':snow?(process.argv[2]==='--winter'?'winter-start':process.argv[2].replace(/^--/,'')):restore?"study-restore":delivery||acting||quay||face?null:idle?'idle-start':grown||evening||saveTrial?trialName.slice(2)+'-start':process.argv[2]||'01-initial')
  if(fest){
   const state=()=>page.evaluate(()=>__akari.state())
   const tap=async({x,y})=>{await input('down',x,y);await input('up',x,y)}
@@ -433,22 +441,28 @@ try{
   assert.deepEqual(errors,[])
  }
  if(delivery){
-  // Deliver to different blocks. Check whether the last streets can light up,
-  // then drag a new bubble over the river once every house has answered.
-  for(let [sec,x,y] of [[0,912,623],[3,581,551],[6,955,354],[9,720,314],[12,1104,710]]){
+  // Deliver to different blocks. Re-baselined (EXPANSION2): one pop lights
+  // one town at most, so the pops are 4.5 s apart and each must change the
+  // lit count of a single town. The kingdom is never lit by deliveries alone.
+  let towns=initial.session.towns.map(t=>t.lit)
+  for(let [sec,x,y] of [[0,912,623],[4.5,581,551],[9,955,354],[13.5,720,314],[18,1104,710]]){
    const state=sec?await shot(sec):initial
-   let ball=state.bubbles[0]
+   const now=state.session.towns.map(t=>t.lit)
+   assert(now.filter((n,i)=>n!==towns[i]).length<=1,'one town per pop')
+   towns=now
+   let ball=state.bubbles.at(-1)
    await input('down',ball.x,ball.y)
    await input('move',x,y)
    await input('up',x,y)
    await input('down',x,y)
    await input('up',x,y)
-   if(sec<12)await page.evaluate(()=>__akari.blow(1650))
+   if(sec<18)await page.evaluate(()=>__akari.blow(1650))
   }
+  const settled=await shot(22.5)
+  assert(settled.session.towns.map(t=>t.lit).filter((n,i)=>n!==towns[i]).length<=1,'one town per pop')
   const full=await shot(54)
   assert.equal(full.popped,5)
-  assert.equal(full.litHouses,full.totalHouses)
-  assert(full.nights===1&&full.nightDone&&full.hue===1)
+  assert(full.litHouses>0&&full.litHouses<full.totalHouses&&full.nights===0)
   await input('down',501,428)
   await shot(57)
   await input('up',501,428)
@@ -458,7 +472,7 @@ try{
   await input('move',820,550)
   const scene=await shot(58.6,'10-delivery')
   await input('up',820,550)
-  assert(scene.returns>0&&scene.litHouses===full.totalHouses)
+  assert(scene.returns>0&&scene.litHouses>=full.litHouses)
   assert(Math.hypot(scene.bubbles[0].x-820,scene.bubbles[0].y-550)<2)
   assert.deepEqual(errors,[])
   await writeFile('shots/delivery.json',JSON.stringify(states,null,2))
@@ -474,111 +488,258 @@ try{
   const state=()=>page.evaluate(()=>__akari.state())
   const tap=async({x,y})=>{await input('down',x,y);await input('up',x,y)}
   if(trialName==='--keep'){
-   assert(initial.litHouses===0&&initial.nights===0&&initial.charms.tower===0&&initial.gifts.length===0)
-   assert(!initial.moon&&initial.stars.length===0&&initial.keepsakes.length===0&&initial.hue===0)
-   // A real long press and a tap: the first delivery earns the first keepsake.
-   await input('down',501,428)
-   await shot(1.2)
-   await input('up',501,428)
-   const flight=await shot(3)
-   await tap(flight.bubbles.at(-1))
-   assert.equal((await state()).deeds.tower,1)
-   const offered=await shot(12,'keep-gift')
-   assert.equal(offered.gifts.length,1)
-   await tap(offered.gifts[0])
-   const taken=await shot(12.7,'keep-flight')
-   assert(taken.charms.tower===1&&taken.gifts.length===0&&taken.popped===1)
-   const hung=await shot(15,'keep-mobile')
-   assert.equal(hung.keepsakes.length,1)
-   // Touching the keepsake swings it. It must not start a breath.
-   await tap(hung.keepsakes[0])
-   const swung=await shot(15.3,'keep-swing')
-   assert(swung.holding===0&&swung.airborne===hung.airborne)
-   const text=await page.evaluate(()=>__akari.save())
-   assert(JSON.parse(text).lit.length>=swung.litHouses&&swung.litHouses>50)
-   await page.reload()
-   const back=await shot(0,'keep-return')
-   assert(back.litHouses>=swung.litHouses&&back.charms.tower===1&&back.keepsakes.length===1)
-   assert(back.time===0&&back.popped===0&&back.deeds.tower===1)
-   // Damaged or foreign data must start the first visit again without an error.
+   // Re-baselined (EXPANSION2): a keepsake no longer follows the first
+   // delivery; treasures come from the evening's climax (see --evening).
+   // Kept: damaged or foreign data starts the first visit, and touching a
+   // keepsake in its frame swings it without starting a breath.
+   assert(initial.litHouses===0&&initial.nights===0&&initial.treasures.length===0&&initial.gifts.length===0)
+   assert(initial.stars.length===0&&initial.keepsakes.length===0&&initial.hue===0&&initial.embers===0)
    for(const bad of ['{broken','[]','null','{"v":2,"nights":4}','"text"',
     '{"v":1,"lit":"x","hue":5,"nights":"many","done":true,"pick":99,"charms":{"tower":[9,"a",-1]},"ice":[[1,2],"q",[9e9,0,0,0]],"deeds":null}']){
-    await page.evaluate(([key,text])=>localStorage.setItem(key,text),['akari-save-v1',bad])
+    await page.evaluate(([key,text])=>{localStorage.clear();localStorage.setItem(key,text)},['akari-save-v1',bad])
     await page.reload()
     const first=await shot(0)
-    assert(first.litHouses===0&&first.nights===0&&first.charms.tower===0&&first.hue===0&&!first.nightDone,bad)
+    assert(first.litHouses===0&&first.treasures.length===0&&first.hue===0&&first.embers===0&&first.painted===0,bad)
+    assert(first.nights===0||bad.includes('"v":1'),bad)
     assert.equal(first.airborne,initial.airborne)
    }
-   const clean=await shot(1,'keep-broken')
+   await page.evaluate(()=>{localStorage.clear();localStorage.setItem('akari-save-v1',JSON.stringify({v:1,lit:[5,6],nights:1,charms:{tower:[2,4]}}))})
+   await page.reload()
+   const hung=await shot(1,'keep-mobile')
+   assert(hung.keepsakes.length===2&&hung.nights===1&&hung.embers===2)
+   await tap(hung.keepsakes[0])
+   const swung=await shot(1.3,'keep-swing')
+   assert(swung.holding===0&&swung.airborne===hung.airborne&&swung.stamp===hung.keepsakes[0].treasure)
+   const clean=await shot(2,'keep-broken')
    assert.equal(clean.errorCount,0)
   }
   if(trialName==='--night'){
-   // The stored kingdom is fully lit, so the night closes on the first frame.
-   assert(initial.litHouses===initial.totalHouses&&initial.nights===1&&initial.nightDone&&initial.hue===1)
-   await shot(.6)
-   await shot(1.6)
-   const fire=await shot(2.7,'night-fire')
-   assert(fire.sparks>300&&fire.stars.length===0)
-   const calm=await shot(13,'night-moon')
-   assert(calm.moon&&calm.stars.length===1&&calm.stars[0].hue===1&&calm.sparks===0&&!calm.crown)
-   // The new star has put its colour on the wand.
-   await input('down',501,428)
-   await shot(14.6,'night-rose')
-   await input('up',501,428)
-   const flight=await shot(17)
-   await tap(flight.bubbles.at(-1))
-   const painted=await shot(21,'night-paint')
-   assert(painted.painted>5&&painted.painted<120&&painted.litHouses===painted.totalHouses)
-   await tap(calm.stars[0])
-   assert.equal((await state()).hue,0)
-   await tap(calm.stars[0])
-   assert.equal((await state()).hue,1)
-   // One touch wakes the moon; the second lets the lights rise.
-   await tap(calm.moon)
-   const awake=await shot(22,'night-awake')
-   assert(awake.moonAwake&&awake.nightDone&&awake.litHouses===awake.totalHouses)
-   await tap(calm.moon)
-   const rising=await shot(23.2,'night-rising')
-   assert(!rising.nightDone&&rising.litHouses===0&&rising.dust>50)
-   const evening=await shot(29,'night-evening')
-   // The colour keeps spreading from house to house, and the houses remember it asleep.
-   assert(!evening.moon&&evening.stars.length===1&&evening.painted>painted.painted&&evening.painted<120)
-   await shot(44)
-   const again=await shot(52,'night-again')
-   assert(again.litHouses>10&&again.nights===1&&!again.nightDone)
-   assert(await page.evaluate(()=>__akari.save()))
-   await page.reload()
-   const back=await shot(0,'night-return')
-   assert(back.nights===1&&back.stars.length===1&&back.painted===again.painted&&again.painted>=evening.painted&&back.hue===1&&back.litHouses>=again.litHouses)
+   // Re-baselined: a kingdom saved fully lit by the first expansion keeps
+   // every window as an ember. Tonight's light starts dark and the evening
+   // begins with its first call, as on any other night.
+   assert(initial.embers===initial.totalHouses&&initial.litHouses===0&&initial.nights===0)
+   assert(initial.session.phase==='call'&&initial.migrated==='akari-save-v1')
+   const embers=await shot(2,'night-embers')
+   assert(embers.litHouses===0)
+   const b=embers.bubbles[0]
+   await tap(b)
+   const lit=await shot(6,'night-lit')
+   assert(lit.litHouses>0&&lit.session.towns.filter(t=>t.lit>0).length===1)
   }
   if(trialName==='--crown'){
-   assert(initial.nights===7&&initial.hue===7&&initial.keepsakes.length===6&&initial.floats===5)
-   for(const t of [.6,1.6,2.6,3.6])await shot(t)
-   const fire=await shot(4.5,'crown-fire')
-   assert(fire.stars.length===7&&fire.crown&&fire.sparks>300)
-   const calm=await shot(16,'crown-moon')
-   assert(calm.moon&&calm.sparks===0)
-   await page.evaluate(()=>__akari.zoom(440,110,3))
-   await shot(16.2,'crown-close')
+   // Re-baselined: the old crown night is folded into the new save. Six
+   // nights give six stars; keepsakes by season become treasures in frames,
+   // and every scene's branch holds all eighteen frames (13 of them full).
+   assert(initial.nights===6&&initial.hue===3&&initial.stars.length===6&&initial.keepsakes.length===13)
+   assert(initial.treasures.length===13&&initial.lanterns.length===5&&initial.painted>200)
+   await page.evaluate(()=>__akari.zoom(150,130,2.2))
+   await shot(1,'crown-close')
    await page.evaluate(()=>__akari.zoom(0,0,0))
-   // A rainbow bubble repaints the streets in several colours at once.
-   const before=initial.painted
-   await input('down',501,428)
-   await shot(18,'crown-rainbow')
-   await input('up',501,428)
-   const flight=await shot(20.5)
-   await tap(flight.bubbles.at(-1))
-   const painted=await shot(25,'crown-paint')
-   assert(painted.painted>=before&&painted.popped===1)
    assert(await page.evaluate(()=>goScene('winter')))
    const morning=await shot(1,'crown-winter')
-   assert(morning.settled===4&&morning.keepsakes.length===3)
+   assert(morning.settled===4&&morning.keepsakes.length===13)
    assert(await page.evaluate(()=>goScene('festival')))
    const fair=await shot(1,'crown-festival')
-   assert(fair.decorations===14&&fair.keepsakes.length===4&&fair.litHouses===fair.totalHouses)
+   assert(fair.decorations===14&&fair.keepsakes.length===13)
   }
   assert.deepEqual(errors,[])
   await writeFile('shots/'+trialName.slice(2)+'.json',JSON.stringify(states,null,2))
+ }
+ if(evening){
+  // Whole evenings played by scripted children. They only use what is on
+  // screen: call columns, hovering bubbles, the giant, gifts, the sunset.
+  let t=0,s=initial
+  const step=async(dt=.5,name)=>{t=+(t+dt).toFixed(2);s=await shot(t,name);return s}
+  const tap=async(x,y)=>{await input('down',x,y);await input('up',x,y)}
+  const press=async(x,y,sec)=>{await input('down',x,y);const end=t+sec;while(t<end-1e-6)await step(Math.min(.5,+(end-t).toFixed(2)));await input('up',x,y)}
+  // The princess's sleeve: never a target, so a press is always a breath.
+  const blank={x:300,y:600}
+  const marks={}
+  const note=(key,value=t)=>{if(marks[key]===undefined){marks[key]=value;console.log(key,value)}}
+  const watch=()=>{
+   const ss=s.session
+   if(ss.calls.some(c=>c.state==='awake'))note('firstAwake',ss.t)
+   if(ss.phase==='gather')note('gather',ss.t)
+   if(ss.burstAt!==null)note('burst',+(ss.burstAt-(t-ss.t)).toFixed(2))
+   if(ss.treasureAt!==null)note('treasure',+(ss.treasureAt-(t-ss.t)).toFixed(2))
+  }
+  const hoveringAtCall=()=>s.bubbles.find(b=>b.age>=.95&&s.session.calls.some(c=>c.state==='active'&&Math.hypot(c.x-b.x,c.y-b.y)<160))
+  // The ordinary child: notices a call after two seconds, blows for two
+  // seconds, taps the bubble once it waits at the corner, makes the giant
+  // a while after the band appears and opens the treasure when it hovers.
+  async function standardEvening(limit,shots='',sunset=false){
+   const served=new Set(),start=t-s.session.t
+   for(const k in marks)delete marks[k]
+   let gatherSeen=null,clock=s.session.t,giantDone=false,giantTapped=false,giftTapped=false
+   while(t-start<limit){
+    watch()
+    const ss=s.session
+    // The evening ends at sunset; without one, a little after the sunset bubble shows.
+    if(ss.phase==='sleep'||ss.t<clock-1)return
+    clock=ss.t
+    if(!sunset&&marks.orbSeen!==undefined&&ss.t-marks.orbSeen>=2)return
+    // Call and burst times are scene times; the evening's own clock is ss.t.
+    const call=ss.calls.find(c=>c.state==='active'&&!served.has(c.kind+c.town)&&t-c.at>=2)
+    if(call){served.add(call.kind+call.town);await press(blank.x,blank.y,2);continue}
+    const b=hoveringAtCall()
+    if(b){await tap(b.x,b.y);await step(.5,marks.tap1?null:shots+'evening-wake');marks.tap1=1;continue}
+    if(ss.phase==='gather'){
+     gatherSeen??=t
+     if(t-gatherSeen>=7&&!giantDone){giantDone=true;await input('down',blank.x,blank.y);for(let i=0;i<6;i++)await step(.5,i===5?shots+'evening-giant':null);await input('up',blank.x,blank.y);continue}
+    }
+    if(ss.giant?.ready&&!giantTapped){giantTapped=true;await tap(ss.giant.x,ss.giant.y);await step(1.5,shots+'evening-burst');continue}
+    const gift=s.gifts[0]
+    if(gift&&!giftTapped&&ss.burstAt!==null&&t-ss.burstAt>=10){giftTapped=true;await tap(gift.x,gift.y);await step(1.5,shots+'evening-treasure');continue}
+    if(ss.orb&&marks.orbSeen===undefined){note('orbSeen',ss.t);await step(.5,shots+'evening-orb');continue}
+    if(ss.orb&&ss.t-marks.orbSeen>=4&&sunset){await tap(ss.orb.x,ss.orb.y);await step(.5);continue}
+    await step(.5)
+   }
+  }
+  if(trialName==='--evening'){
+   assert(initial.session.phase==='call'&&initial.session.night===0&&initial.session.calls[0].kind==='quay')
+   assert(initial.airborne===1&&initial.litHouses===0&&initial.embers===0)
+   await step(3,'evening-call')
+   await standardEvening(112)
+   const end=s
+   assert(marks.firstAwake<=12,'first town awake by 12 s')
+   assert(marks.burst>=60&&marks.burst<=85,'climax burst between 60 and 85 s')
+   assert(marks.treasure<=110,'treasure in its frame by 110 s')
+   assert(end.session.phase==='free'&&end.nights===1&&end.treasures.length===1)
+   assert(end.frames.filter(f=>f.full).length===1&&end.session.buds.every(b=>b>=0))
+   assert(end.litHouses===end.totalHouses&&end.embers>100&&end.saves>=1)
+   assert(end.session.orb&&end.stars.length===1)
+   // Touching the treasure in its frame stamps the next bubble.
+   const frame=end.keepsakes[0]
+   await tap(frame.x,frame.y)
+   assert.equal((await page.evaluate(()=>__akari.state())).stamp,frame.treasure)
+   await press(blank.x,blank.y,1)
+   await step(1,'evening-stamp')
+   // The saved evening comes back: one star, one treasure, embers in the town.
+   await page.reload()
+   const back=await shot(0,'evening-return')
+   assert(back.nights===1&&back.treasures.length===1&&back.embers===end.embers&&back.litHouses===0&&back.stars.length===1)
+   assert(back.session.night===1&&back.session.order.join()!==initial.session.order.join())
+   states.marks=marks
+  }
+  if(trialName==='--evening-fast'){
+   // A quick child drags every new bubble straight onto the calling corner.
+   const start=0
+   while(t<100&&marks.burst===undefined){
+    watch()
+    const ss=s.session
+    const call=ss.calls.find(c=>c.state==='active')
+    const first=s.bubbles.find(b=>b.age>=.95)
+    if(call&&first&&Math.hypot(call.x-first.x,call.y-first.y)<160){await tap(first.x,first.y);await step(.5);continue}
+    if(call){
+     await press(blank.x,blank.y,.3)
+     const b=(await page.evaluate(()=>__akari.state())).bubbles.at(-1)
+     await input('down',b.x,b.y);await input('move',call.x,call.y-30);await input('up',call.x,call.y-30)
+     await tap(call.x,call.y-30)
+     await step(.5);continue
+    }
+    if(ss.giant){await tap(ss.giant.x,ss.giant.y);await step(.5);continue}
+    if(ss.phase==='gather'){await press(blank.x,blank.y,.3);await step(.5);continue}
+    await step(.5)
+   }
+   assert(marks.burst>=40,'the climax never comes before 40 s')
+   states.marks=marks
+  }
+  if(trialName==='--evening-slow'){
+   // One touch every eight seconds, never aimed: the helpers carry the evening.
+   while(t<130&&marks.treasure===undefined){
+    if(Math.abs(t%8)<.01&&t>0){
+     const ss=s.session,g=s.gifts[0]
+     if(g)await tap(g.x,g.y)
+     else if(ss.giant?.ready)await tap(ss.giant.x,ss.giant.y)
+     else await tap(blank.x,blank.y)
+    }
+    await step(.5)
+    watch()
+    if(t===40)await shot(t,'evening-slow-help')
+   }
+   assert(marks.burst<=100,'climax by 100 s with one touch every 8 s')
+   assert(marks.treasure<=125,'treasure set by 125 s')
+   states.marks=marks
+  }
+  if(trialName==='--evening-idle'){
+   // Nobody touches anything for 150 s.
+   let before=0,most=0
+   while(t<150){
+    await step(1,t===29?'evening-idle-29':t===149?'evening-idle-end':null)
+    most=Math.max(most,s.litHouses-before);before=s.litHouses
+    if(t===29)assert(s.litHouses>10,'the first evening shows once what a bubble does')
+   }
+   const towns=s.session.towns.filter(w=>w.awake).length
+   assert(towns<=1&&s.session.phase!=='gather'&&s.popped===0)
+   assert(s.embers===0&&s.litHouses<=60&&most<=30,'only small lights while nobody plays')
+   assert(s.session.calls.filter(c=>c.state==='active').length<=2)
+   states.idle={towns,lit:s.litHouses,most}
+  }
+  if(trialName==='--evening-two'){
+   const plans=[initial.session]
+   await standardEvening(130,'a-',true)
+   assert(s.session.phase==='sleep'||s.session.phase==='call')
+   while(s.session.phase!=='call')await step(.5)
+   plans.push(s.session)
+   const second=await step(.5,'evening-two-start')
+   assert(second.embers>100&&second.litHouses<second.embers,'tonight returned to the embers')
+   await standardEvening(130,'b-',true)
+   const [a,b]=plans
+   const differ=[a.order.join()!==b.order.join(),a.shapes.join()!==b.shapes.join(),a.treasure!==b.treasure]
+   assert(differ.filter(Boolean).length>=3,'calls, shapes and treasure change between nights')
+   assert(s.nights===2&&s.treasures.length===2&&s.stars.length===2)
+   states.plans=plans.map(p=>({order:p.order,shapes:p.shapes,treasure:p.treasure}))
+  }
+  assert.deepEqual(errors,[])
+  await writeFile('shots/'+trialName.slice(2)+'.json',JSON.stringify(states,null,2))
+ }
+ if(saveTrial){
+  const fresh=s=>s.nights===0&&s.treasures.length===0&&s.embers===0&&s.painted===0&&s.litHouses===0&&s.session.night===0
+  assert(fresh(initial)&&initial.saves===0)
+  // Nothing is written while playing between milestones.
+  await page.evaluate(()=>{const i=__akari.blow(1500);__akari.pop(i)})
+  const played=await shot(3)
+  assert(played.saves===0&&await page.evaluate(()=>localStorage.getItem('akari-save-v2'))===null)
+  const load=async(entries,search='')=>{
+   await page.evaluate(e=>{localStorage.clear();for(const [k,v] of e)localStorage.setItem(k,v)},entries)
+   await page.goto(new URL('dist/index.html'+search,import.meta.url).href)
+   return shot(0)
+  }
+  for(const bad of ['{broken','[]','null','"text"','{"v":2,"n":361,"nights":"x","hue":5,"treasures":"all"}','{"v":2,"n":12,"nights":3}']){
+   const first=await load([['akari-save-v2',bad]])
+   assert(fresh(first),bad)
+  }
+  // A broken current save is not repaired from older keys.
+  const v1={v:1,lit:[0,1,2,3],hue:'1'.repeat(361),nights:2,charms:{tower:[0,1],winter:[2],festival:[]},pick:2,ice:[[147,5,576,6,0]],bridge:3,letters:4,climaxes:1,merges:2,pops:9}
+  const broken=await load([['akari-save-v2','{broken'],['akari-save-v1',JSON.stringify(v1)]])
+  assert(fresh(broken))
+  const fromV1=await load([['akari-save-v1',JSON.stringify(v1)]])
+  assert(fromV1.migrated==='akari-save-v1'&&fromV1.nights===2&&fromV1.embers===4&&fromV1.painted===361)
+  assert.deepEqual(fromV1.treasures,[0,1,8])
+  assert(fromV1.bridge===3&&fromV1.letters===4&&fromV1.hue===2)
+  const memory={v:1,n:361,lit:'f'+'0'.repeat(90),done:0,sky:3,starsLit:4,flowers:5,lanterns:2,letters:6,climaxes:2,snow:[[150,5,580,6,0]],visits:3}
+  const fromMemory=await load([['akari-memory-v1',JSON.stringify(memory)]])
+  assert(fromMemory.migrated==='akari-memory-v1'&&fromMemory.embers===4&&fromMemory.sky===3&&fromMemory.flowers===5)
+  assert(fromMemory.bridge===2&&fromMemory.letters===6&&fromMemory.nights===0)
+  const both=await load([['akari-save-v1',JSON.stringify(v1)],['akari-memory-v1',JSON.stringify(memory)]])
+  assert(both.migrated==='akari-save-v1,akari-memory-v1'&&both.nights===2&&both.embers===4&&both.treasures.length===3&&both.sky===3)
+  // Legacy saves are folded once: the first milestone writes the new key.
+  assert(await page.evaluate(()=>__akari.save()))
+  const v2=JSON.parse(await page.evaluate(()=>localStorage.getItem('akari-save-v2')))
+  assert(v2.v===2&&v2.nights===2&&v2.ember.split('1').length-1===4)
+  await page.reload()
+  const again=await shot(0,'save-migrated')
+  assert(again.migrated===''&&again.nights===2&&again.treasures.length===3&&again.embers===4)
+  // Storage that throws: the first visit, playable, without an error.
+  await page.goto(new URL('dist/index.html?deny',import.meta.url).href)
+  const denied=await shot(0)
+  assert(fresh(denied)&&denied.saveBroken)
+  assert(await page.evaluate(()=>{const i=__akari.blow(1500);return __akari.pop(i)}))
+  assert(!(await page.evaluate(()=>__akari.save())))
+  const playing=await shot(2,'save-denied')
+  assert(playing.popped===1&&playing.errorCount===0)
+  assert.deepEqual(errors,[])
+  await writeFile('shots/save.json',JSON.stringify(states,null,2))
  }
  if(!process.argv[2]){
   await input('down',501,428)
@@ -604,7 +765,9 @@ try{
   await shot(33)
   await page.evaluate(()=>__akari.blow(2900))
   let night=await shot(37,'06-night')
-  assert(night.popped===2&&night.litHouses>=wave.litHouses&&night.litHouses>night.totalHouses*.5)
+  // Re-baselined (EXPANSION2): two pops light at most two towns, not half
+  // the kingdom; the whole kingdom lights only at the evening's climax.
+  assert(night.popped===2&&night.litHouses>wave.litHouses&&night.litHouses<night.totalHouses*.5)
   await shot(43.35,'07-drainage')
   const late=await shot(54,'08-late')
   assert(late.litHouses>=night.litHouses&&late.airborne===0)

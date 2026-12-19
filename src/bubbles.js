@@ -120,22 +120,22 @@ const filmShader={
  }`
 }
 const ruptures=[],flying=[],floaters=[],dust=[],pool=[]
-let releaseBreath=0,held=null,popped=0,litHouses=0,now=0,lastReturn=-1,firstWave=false
+let releaseBreath=0,held=null,popped=0,litHouses=0,now=0,lastReturn=-1,millAngle=.49,millLast=0
 function glass(radius){
  let o=(winter?icePool:pool).pop()
  if(!o){
   let uniforms={panorama,tear:{value:0},tm:clockU,night:nightU,age:{value:0},energy:{value:0},seed:{value:0},tint:{value:V(...tintRGB[0])}}
   const options={...filmShader,uniforms}
   if(winter){
-   uniforms.growth={value:0}
-   options.fragmentShader='uniform float growth;\n'+filmShader.fragmentShader.replace('gl_FragColor=vec4(shell',winterOptics+'gl_FragColor=vec4(shell')
+   uniforms.growth={value:0};uniforms.gilt={value:0}
+   options.fragmentShader='uniform float growth,gilt;\n'+filmShader.fragmentShader.replace('gl_FragColor=vec4(shell',winterOptics+'gl_FragColor=vec4(shell')
    options.vertexShader='uniform float growth;\n'+filmShader.vertexShader.replace('.008*sin','(1.-growth)*.008*sin')
   }
   o=mesh(art,filmGeometry,new T.ShaderMaterial(options))
   o.onBeforeRender=captureStreet
  }else art.add(o)
  if(winter){
-  o.material.uniforms.growth.value=0
+  o.material.uniforms.growth.value=0;o.material.uniforms.gilt.value=0
   o.rotation.set(0,0,0)
  }
  o.material.uniforms.tear.value=0
@@ -146,6 +146,7 @@ function glass(radius){
  return {o,r:radius,u:o.material.uniforms,hue:0}
 }
 function recycle(b){
+ if(b.charm){b.charm.removeFromParent();b.charm=null}
  if(b.fern){b.fern.removeFromParent();b.fern.material.dispose()}
  b.o.removeFromParent()
  const free=b.u.growth?icePool:pool
@@ -191,6 +192,7 @@ function inflate(b,ms){
 function release(b,dx=0,dy=0){
  releaseBreath=b===held?smooth((now-b.down)*3):0
  if(b===held)b.mine=true
+ b.landed=undefined
  releasedPressure=b===held?releaseBreath*fillCheek(now-b.down):0
  exhaleEnd=now
  lastDelivery=null
@@ -198,27 +200,33 @@ function release(b,dx=0,dy=0){
  b.start=now;b.life=10.8+R(0,2.5)
  b.sx=b.x;b.sy=b.y;b.r=b.size
  if(winter)return launchIce(b,dx,dy)
- let x=min(601,max(43,dx?b.x+dx:R(243,560))),y=min(928,max(418,dy?b.y+dy:R(465,810)))
- let h=target(x,y,true)
- if(!h||abs(h.sx-x)>173||abs(h.sy-y)>180)h=target(x,y)
- b.endX=h?.sx??R(242,501);b.endY=(h?.sy??700)-53
- b.phase=R(0,tau);b.offsetX=0;b.offsetY=0
+ // The evening decides where a delivery goes: a calling corner if the
+ // bubble is big enough to carry there, otherwise the nearest street.
+ aimDelivery(b,dx,dy)
+ b.phase=R2(0,tau);b.offsetX=0;b.offsetY=0
  flying.push(b)
- if(flying.length>32)recycle(flying.shift())
+ if(flying.length>32){
+  const old=flying.findIndex(q=>!q.giant&&!q.wait)
+  recycle(flying.splice(old,1)[0])
+ }
  return b
 }
 function blow(ms=740){
  let b=glass(0)
  b.mine=true
- if(!winter)tintBubble(b,pickedHue)
+ if(!winter){tintBubble(b,pickedHue);dressBubble(b)}
  inflate(b,max(0,Number(ms)||0))
  release(b)
  return flying.length-1
 }
 function drift(b,t){
+ // A delivery that reaches its street waits there, bobbing, to be touched.
+ const stay=(b.mine||b.wait)&&!winter
  let a=sat((t-b.start)/b.life),k=1-(1-a)**2.8
- let x=mix(b.sx,b.endX,k)+sin(PI*a)*29+26*sin(9*a+b.phase)*sin(PI*a)+b.offsetX
- let y=mix(b.sy,b.endY,k)-74*sin(PI*k)+sin(a*13)*24+b.offsetY
+ if(stay)a=min(a,.955),k=1-(1-a)**2.8
+ const bob=stay&&t-b.start>b.life*.955?t-b.start-b.life*.955:0
+ let x=mix(b.sx,b.endX,k)+sin(PI*a)*29+26*sin(9*a+b.phase)*sin(PI*a)+b.offsetX+5*sin(bob*2.1)
+ let y=mix(b.sy,b.endY,k)-74*sin(PI*k)+sin(a*13)*24+b.offsetY+7*sin(bob*1.6)
  place(b,x,y,245+126*sin(PI*a),b.r*(1-.32*a)*(1-.82*smooth((a-.969)/.031)),a,.48+.52*smooth(a*4))
 }
 // Water beads collect along the retreating lip, then fall into the
@@ -245,26 +253,10 @@ function glitter(x,y,h,n,radius=0){
  }
  if(dust.length>1024)dust.splice(0,dust.length-1024)
 }
-function lightStreet(h,t){
- // Nearby windows answer first. Missing plots and bridges delay the next block.
- h.ignite=min(t,h.ignite)
- const bank=p=>Math.sign(p.x-river(p.d))
- const candidates=houseState.filter(q=>q!==h&&q.level===0).map(q=>{
-  let cost=abs(q.x-h.x)+.86*abs(q.d-h.d)
-  if(bank(q)!==bank(h))cost+=min(...[812,1320,2110].map(d=>abs(q.d-d)))*.64+63
-  return {q,cost:cost+12*sin(q.x*.17)}
- }).sort((a,b)=>a.cost-b.cost)
- let scheduled=0
- for(let {q,cost} of candidates){
-  const when=t+.017*cost+.046*scheduled
-  if(q.ignite<=when)continue
-  q.ignite=when
-  if(++scheduled>=106)break
- }
-}
 function pop(index=0){
  if(!Number.isInteger(index)||!flying[index])return false
  if(winter&&flying[index].frozen)return false
+ if(flying[index].giant)return touchGiant(flying[index])
  let b=flying.splice(index,1)[0]
  let h=target(max(-67,b.x),b.y+35)
  b.burst=now
@@ -279,7 +271,12 @@ function pop(index=0){
    p.winter=true;p.shard=b.u.growth.value>.08&&rnd()<.7
    if(p.shard){p.size*=1.83;p.bead=false;p.dx*=1.55;p.dy*=1.55}
   }
- }else{lightStreet(h,now+.82);delivered(b,h)}
+ }else{
+  if(b===ev.first)ev.first=null
+  // A bubble stamped with a treasure draws that treasure's shape in light.
+  if(b.stamp>=0)shapeBurst(b.x,b.y,treasureShape[b.stamp],{size:34+b.r*.5,color:tintColor(b.hue),n:Math.round(36+b.r*.25)})
+  deliver(b,h)
+ }
  return true
 }
 function reply(i,start){
@@ -288,7 +285,6 @@ function reply(i,start){
   const born=start+j*.255
   floaters.push({b:glass(R(6,13)),born,life:R(6,9),reply:true,arm})
  }
- if(!festival)offerGift(arm,start)
 }
 function animateChildren(){
  const round=Math.floor((now-4.5)/10.5),start=4.5+round*10.5
@@ -329,23 +325,26 @@ function updateTown(){
  let dirty=false
  let repaint=false
  for(let h of houseState){
-  const k=h.id*4
+  const k=h.id*4,floor=h.ember?EMBER:0
   if(h.ignite<=now&&h.level<1){
-   if(!h.on){h.on=true;h.fade=undefined;litHouses++;persist()}
-   h.level=max(.001,smooth((now-h.ignite)/.69))
+   if(!h.on){h.on=true;h.fade=undefined;litHouses++}
+   h.level=max(.001,floor,smooth((now-h.ignite)/.69))
    litData[k]=Math.round(h.level*255)
    dirty=true
   }else if(h.fade<=now&&!h.on){
-   // Lights that rise into the sky at the end of a night.
-   h.level=min(h.level,1-smooth((now-h.fade)/.7))
-   if(!h.level)h.fade=undefined
+   // Tonight's light rises into the sky; the ember stays in the window.
+   h.level=max(floor,min(h.level,1-smooth((now-h.fade)/.7)))
+   if(h.level<=floor)h.fade=undefined
    litData[k]=Math.round(h.level*255)
    dirty=true
+  }else if(!h.on&&h.fade===undefined&&h.level<floor){
+   // A street lit by the child keeps a small ember from now on.
+   h.level=floor;litData[k]=Math.round(h.level*255);dirty=true
   }
   if(h.paintAt<=now){
    if(h.paintHue!==h.hue){
     litData[k+2]=h.hue;litData[k+1]=h.hue=h.paintHue;litData[k+3]=0
-    h.blendAt=h.paintAt;persist()
+    h.blendAt=h.paintAt
    }
    h.paintAt=Infinity
   }
@@ -357,18 +356,14 @@ function updateTown(){
  }
  if(dirty){poolUpdate();reflectUpdate()}
  if(dirty||repaint)houseLights.needsUpdate=true
- if(litHouses===houseState.length&&!nightDone)completeNight()
- if(!firstWave&&now>=waveAt){
-  firstWave=true
-  const h=target(463,626,true)
-  if(h){glitter(422,489,h,54);lightStreet(h,waveAt+.8)}
- }
  animateChildren()
  updateStreetAnimation()
 }
 function updateStreetAnimation(){
  bridgeTraffic(now)
- for(let o of sails)o.rotation.z=.49+now*.34
+ // The mill turns faster for a while after its corner wakes.
+ millAngle+=max(0,min(.2,now-millLast))*(.34+1.9*millBoost);millLast=now
+ for(let o of sails)o.rotation.z=millAngle
  let count=0,drops=0,chips=0
  for(let i=dust.length-1;i>=0;i--){
   let p=dust[i],a=(now-p.born)/p.time
@@ -421,13 +416,17 @@ function updateFilm(){
  }
  let light=0
  if(held){
-  inflate(held,(now-held.down)*1000)
+  if(held.giant)inflateGiant(held,(now-held.down)*1000)
+  else inflate(held,(now-held.down)*1000)
   light=held.size*337
  }
  if(winter){updateIce();glow.intensity=light*.48;return}
  for(let i=flying.length-1;i>=0;i--){
   let b=flying[i]
+  if(b.giant){if(b.drag){b.drag=false}flowGiant(b);continue}
   if(!b.drag)drift(b,now)
+  if(b.wait)continue
+  if(b.mine&&now-b.start>=b.life*.955&&!b.drag){arrive(b);continue}
   if(now-b.start>=b.life&&!b.drag){
    // The depleted film retracts into a small fan of droplets.
    glitter(b.x,b.y,{sx:b.x,sy:b.y+52},18)
@@ -455,6 +454,3 @@ function updateFilm(){
  if(floaters.filter(f=>!f.reply).length<10)floaters.push({b:glass(R(5,17)),x:-104,y:535,born:now,life:R(5,9)})
 }
 for(let i=0;i<10;i++)floaters.push({b:glass(R(6,21)),x:-96,y:542+R(-31,31),born:-i*.57+.17*sin(i*1.74),life:7})
-// A first delivery is already on the breeze when the balcony comes into view.
-blow(3450)
-Object.assign(flying[0],{start:-4.8,endX:458,endY:843,life:13.5,phase:3})

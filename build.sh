@@ -17,6 +17,6 @@ lib,n=re.subn(r'export\s*\{([^}]+)\}',lambda m:'return {'+','.join(':'.join(x.st
 assert n==1
 parts=[Path('src/page.html').read_text(),'const THREE=(()=>{'+lib+'\n})();', (w/'layout').read_text().splitlines()[0],
 'const lightBytes="'+base64.b64encode((w/'light').read_bytes()).decode()+'";']
-parts.extend(Path('src/'+s+'.js').read_text() for s in ['engine','save','princess','kingdom','bubbles','frost','winter','fair','festival','treasure','game'])
+parts.extend(Path('src/'+s+'.js').read_text() for s in ['engine','save','princess','kingdom','bubbles','frost','winter','fair','festival','treasure','marvels','evening','game'])
 Path('dist/index.html').write_text('\n'.join(parts+['</script></body></html>']))
 PY

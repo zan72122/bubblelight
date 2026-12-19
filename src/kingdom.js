@@ -712,10 +712,12 @@ function lantern(x,y,z,k){
  tube(f,flame,[[2,-23,0],[-2,-7,0],[0,6,0],[0,19,0]],t=>9*sin(t*PI)**.7,21,12)
  ell(f,hot,0,11,6,7,13,6)
  batch(f)
+ return f
 }
-lantern(-554,258,99,.88)
+// The winter lantern hangs above, the festival lantern stands below.
+const seasonLanterns=[lantern(-554,258,99,.88),
 // Project the lamp bracket beyond the moving elbow and its loose folds.
-lantern(-508,821,344,.82)
+lantern(-508,821,344,.82)]
 cyl(balcony,iron,-508,881,344,28,22,8,12)
 for(let side of [-1,1]){
  const x=-508+side*12

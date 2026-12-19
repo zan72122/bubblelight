@@ -1,9 +1,21 @@
 let festival=false,festivalWorld
+// The treasure a festival has earned; the mail carries it to the shelf.
+let festivalGift=-1
+// One festival is one visit: its first climax draws a constellation and
+// earns a treasure. A new festival begins on the next visit after that.
+const fair={given:false,done:false}
+function finishFair(){
+ progress.fairs++
+ if(skyPlan.drawing>=0&&!skyPlan.counted){progress.sky=min(pictures.length,progress.sky+1);skyPlan.counted=true}
+ fair.done=true
+ flushSave()
+}
 
 // A ribbon of smaller films. Each sphere has a phase, a path through the
 // valley and a separately varying film thickness. Keep them in one draw.
 function procession(root){
- const n=548,paths=[]
+ // Embers left in the town add films to the ribbon, up to one a house.
+ const base=548,n=base+361,paths=[]
  const m=new T.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{tm:clockU,panorama},
  vertexShader:`varying vec3 N,P;varying float seed;
  void main(){
@@ -30,13 +42,20 @@ function procession(root){
  }`})
  const o=new T.InstancedMesh(new T.SphereGeometry(1,12,9),m,n)
  o.frustumCulled=false;o.renderOrder=-1;o.onBeforeRender=captureStreet;root.add(o)
- for(let i=0;i<n;i++){
+ for(let i=0;i<base;i++){
   paths.push({t:rnd(),speed:R(.043,.108),s:R(1.6,4.7)+10*rnd()**5,side:R(-1,1),a:R(0,6.28),depth:R(-540,10)})
   o.setColorAt(i,new T.Color(R(0,40),0,0))
  }
+ const more=nightRandom(11,5),M=(a,b)=>a+(b-a)*more()
+ for(let i=base;i<n;i++){
+  paths.push({t:more(),speed:M(.043,.108),s:M(1.6,4.7)+10*more()**5,side:M(-1,1),a:M(0,6.28),depth:M(-540,10)})
+  o.setColorAt(i,new T.Color(M(0,40),0,0))
+ }
  const matrix=new T.Matrix4()
- return {paths,update(){
+ let active=base
+ return {paths,setEmbers(e){active=base+min(361,e);o.count=active},update(){
   paths.forEach((b,i)=>{
+   if(i>=active){b.r=0;return}
    let cycle=b.t+now*b.speed,t=cycle%1,u=smooth(t)
    const scatter=i%10===0?326:72
    b.x=-263+397*u+sin(b.a+t*13)*37+b.side*(scatter*(.67+t*.55))+sin(27*t+2*b.a)*16
@@ -109,16 +128,39 @@ function createFestival(){
  let previous=0,merges=0,collected=0,climaxes=0,join=null,lastPop=-100,range=0,again=0
  function make(x,y,r,kind){
   const b=reserve.pop()||festivalFilm(root)
-  Object.assign(b,{x,y,r,kind,start:now,drag:false,park:0})
-  b.o.geometry=filmGeometry;b.u.tear.value=0
+  Object.assign(b,{x,y,r,kind,start:now,drag:false,park:0,shapes:[]})
+  b.o.geometry=filmGeometry;b.u.tear.value=0;b.u.tint.value.set(...tintRGB[0])
   balloons.push(b)
   return b
  }
  function remove(b){
   balloons.splice(balloons.indexOf(b),1)
+  dropShapes(b)
   b.o.visible=false;reserve.push(b)
  }
+ // The shapes the corners of the tower sent back ride inside the balls.
+ let shapeTurn=0
+ function addShape(b,k,model){
+  if(b.shapes.length>=3){model?.removeFromParent();return}
+  const m=model||shapeModel(k).clone()
+  root.add(m);b.shapes.push({k,m})
+ }
+ function giveShape(b){
+  const list=progress.shapes||[]
+  if(list.length)addShape(b,list[shapeTurn++%list.length])
+ }
+ function dropShapes(b){for(const s of b.shapes||[])s.m.removeFromParent();b.shapes=[]}
+ function showShapes(b){
+  const n=b.shapes.length
+  b.shapes.forEach(({m},j)=>{
+   m.visible=b.o.visible&&b.r>8
+   const a=now*.8+j*tau/max(1,n),rr=n>1?b.r*.34:0
+   locateCharm(m,b.x+rr*cos(a),b.y+rr*.55*sin(a),(b.z??332)+6,b.r*(n>1?.22:.3))
+   m.rotation.set(.15*sin(now+j),now*1.1+j,.1*sin(now*1.3+j))
+  })
+ }
  function paint(b,r=b.r,z=332){
+  b.z=z
   place(b,b.x,b.y,z,r,.17,.33+.67*sat(r/159))
   b.u.radiance.value=.018+1.2*(r/156)**2
  }
@@ -140,7 +182,7 @@ function createFestival(){
  }
  function pair(t){
   const a=make(homeX,homeY,79,'collected')
-  send(a,t)
+  send(a,t);giveShape(a)
   const b=make(-82,642,44,'collected')
   send(b,t)
   b.toR=89;b.speed=3.83
@@ -150,12 +192,29 @@ function createFestival(){
  const couriers=[]
  for(let i=0;i<24;i++){
   const b=make(0,0,0,'rising')
-  Object.assign(b,{phase:rnd(),span:R(8,17),wave:R(0,tau),wide:R(-1,1),radius:R(14,38)})
+  Object.assign(b,{phase:rnd(),span:R(8,17),wave:R(0,tau),wide:R(-1,1),radius:R(14,38),on:true})
   couriers.push(b)
+ }
+ // More couriers rise from a town that keeps many embers.
+ {
+  const more=nightRandom(12,5),M=(a,b)=>a+(b-a)*more()
+  for(let i=0;i<12;i++){
+   const b=make(0,0,0,'rising')
+   Object.assign(b,{phase:more(),span:M(8,17),wave:M(0,tau),wide:M(-1,1),radius:M(14,34),on:false})
+   b.o.visible=false
+   couriers.push(b)
+  }
+ }
+ function arrive(){
+  const embers=houseState.filter(h=>h.ember).length
+  ribbon.setEmbers(embers)
+  couriers.forEach((b,i)=>{b.on=i<24+Math.round(12*embers/361)})
+  if(fair.done){fair.given=fair.done=false}
  }
  function rise(b,t){
   const cycle=t/b.span+b.phase,u=cycle%1
   if(b.drag)return
+  if(!b.on){b.r=0;b.o.visible=false;return}
   if(b.skipped===Math.floor(cycle)){b.r=0;b.o.visible=false;return}
   b.x=-212+346*smooth(u)+b.wide*(186+79*u)+47*sin(b.wave+10*u)
   b.y=967-1070*u+28*sin(11*u+b.wave)
@@ -165,7 +224,7 @@ function createFestival(){
  }
  function capture(b){
   const q=make(b.x,b.y,b.r,'collected')
-  send(q,now);collected++
+  send(q,now);collected++;giveShape(q)
   if(b.kind==='rising'){
    b.skipped=b.cycle;b.r=0;b.o.visible=false
   }else b.hidden=b.cycle
@@ -176,11 +235,24 @@ function createFestival(){
  function pop(i=0){
   const b=balloons[i]
   if(!b||b.kind!=='collected'||join?.a===b||join?.b===b)return false
-  if(b.r>=93&&above(b)){
+  const climax=b.r>=93&&above(b)
+  if(climax){
    lastPop=now;range=b.r*4.53;climaxes++
-   progress.climaxes++;progress.deeds.festival++;persist()
+   progress.climaxes++
    fireworks.launch(b,range)
+   // The first climax of a festival: a constellation and a treasure.
+   if(!fair.given){
+    fair.given=true
+    beginConstellation()
+    const id=chooseTreasure('festival',nightRandom(progress.fairs,1))
+    if(id>=0)festivalGift=id
+    else finishFair()
+   }
   }else fireworks.launch(b,b.r*1.91)
+  // Each shape inside opens as a firework of that shape.
+  b.shapes.forEach(({k},j)=>shapeBurst(b.x+(j-(b.shapes.length-1)/2)*b.r*.9,b.y-20-15*(j%2),k,
+   {size:climax?max(70,b.r*.75):max(36,b.r*.8),color:k<6?flowerHue(shapeHue[k]):0xffd690,delay:.15+.3*j,n:climax?70:40,life:climax?3.2:2.2,z:300}))
+  dropShapes(b)
   popped++;lastDelivery={x:300-b.x,y:b.y};delightAt=now
   balloons.splice(i,1);b.burst=now;bursts.push(b)
   again=now+4.5
@@ -191,6 +263,7 @@ function createFestival(){
   if(join){
    if(t-join.start>=1.2){
     const {a,b,r}=join
+    for(const s of b.shapes.splice(0))addShape(a,s.k,s.m)
     remove(b);a.o.geometry=filmGeometry
     a.r=r;send(a,t)
     join=null;merges++;progress.merges++;persist()
@@ -226,6 +299,7 @@ function createFestival(){
   ribbon.update();gifts.update()
   for(const b of couriers)rise(b,now)
   for(const b of balloons)if(b.kind==='collected'&&b!==join?.b)paint(b)
+  for(const b of balloons)if(b.shapes.length)showShapes(b)
   if(join){
    const {a,b,r,angle,start}=join,u=(now-start)/1.2
    junction.shape(a.r,b.r,r,angle,u)
@@ -238,24 +312,47 @@ function createFestival(){
   }
   if(held)inflate(held,(now-held.down)*1000)
   fireworks.update()
+  updateFestivalSky()
+ }
+ // A finger drawn through the ribbon gathers the films it passes.
+ function trace(q,p){
+  const ax=q.x,ay=q.y
+  q.x=p.x;q.y=p.y
+  if(q.count>=8)return
+  const reach=b=>{
+   const dx=p.x-ax,dy=p.y-ay,l=dx*dx+dy*dy,u=l?sat(((b.x-ax)*dx+(b.y-ay)*dy)/l):0
+   return Math.hypot(b.x-ax-u*dx,b.y-ay-u*dy)
+  }
+  const near=[...ribbon.paths.filter(b=>b.r>0&&reach(b)<50),
+   ...couriers.filter(b=>b.on&&b.r>2&&b.o.visible&&!b.drag&&reach(b)<max(50,b.r+12))]
+   .sort((a,b)=>reach(a)-reach(b))[0]
+  if(near){capture(near);q.count++}
  }
  function down(p,id){
   const distance=b=>Math.hypot(b.x-p.x,b.y-p.y)
-  const hit=balloons.filter(b=>b.r>2&&b.o.visible&&b.kind!=='held'&&distance(b)<max(29,b.size+7))
+  // Every ball is at least a fingertip wide.
+  const hit=balloons.filter(b=>b.r>2&&b.o.visible&&b.kind!=='held'&&distance(b)<max(50,b.size+12))
    .sort((a,b)=>(b.kind==="gift")-(a.kind==="gift")||distance(a)-distance(b))[0]
   if(hit?.kind==='gift'){gifts.receive(hit);return null}
   if(hit===join?.a&&join)return null
   if(hit){hit.drag=true;return {...p,id,hit}}
-  if(mobiles.festival?.touch(p))return null
+  if(shelves.festival?.touch(p))return null
+  if(touchSkyStar(p))return null
   if(p.x>180&&p.x<596&&p.y>194&&p.y<702){
    held=make(0,0,0,'held');held.down=now;inflate(held,0)
+   // A treasure chosen on the mobile rides inside the new ball.
+   if(stampTreasure>=0){
+    held.u.tint.value.set(...tintRGB[pickedHue>6?1:pickedHue])
+    addShape(held,treasureShape[stampTreasure],treasureModel(stampTreasure).clone())
+   }else giveShape(held)
    return {...p,id}
   }
-  const small=ribbon.paths.filter(b=>b.r>0&&distance(b)<26).sort((a,b)=>distance(a)-distance(b))[0]
-  if(small)capture(small)
-  return null
+  const q={...p,id,trace:true,count:0}
+  trace(q,p)
+  return q
  }
  function move(q,p){
+  if(q.trace)return trace(q,p)
   const b=q.hit
   if(!b||Math.hypot(q.x-p.x,q.y-p.y)<9&&!q.moved)return
   if(b.kind==='rising'){
@@ -282,14 +379,15 @@ function createFestival(){
   }
  }
  function state(){
-  return {scene:'festival',...treasureState(),fps,errorCount,airborne:balloons.length,popped,litHouses,totalHouses:homes.length,
+  return {scene:'festival',...skyState(),festivalGift,fairGiven:fair.given,...treasureState(),fps,errorCount,airborne:balloons.length,popped,litHouses,totalHouses:homes.length,
    princess:{hairStrands},holding:held?.r||0,time:+now.toFixed(2),merges,merging:!!join,collected,climaxes,
    decorations:gifts.received(),returns:gifts.returns(),range,cheer:cheerU.value,dust:fireworks.count(),rising:ribbon.paths.filter(b=>b.r>0).length,
    bubbles:balloons.map(b=>({...screen(b.x,b.y),radius:b.r,kind:b.kind,
-    ready:b.kind==='collected'&&b!==join?.a&&b!==join?.b&&b.r>=93&&above(b),visible:b.o.visible}))}
+    ready:b.kind==='collected'&&b!==join?.a&&b!==join?.b&&b.r>=93&&above(b),visible:b.o.visible,
+    shapes:b.shapes.map(s=>s.k),treasure:b.gift??-1}))}
  }
  const fireworks=festivalFireworks(root)
- return {set:scenery.set,update,down,move,end,blow,pop,state}
+ return {set(on){scenery.set(on);if(on)arrive()},update,down,move,end,blow,pop,state}
 }
 
 // A shell of stars with successively cooler, delayed embers trailing
@@ -375,7 +473,9 @@ function keepsakes(root,make,paint){
   b.sent=b.born;b.o.visible=b.note.visible=false
   if(b.gift!==undefined){
    // A keepsake goes to the mobile instead of the wall.
-   collectCharm('festival',b.gift,b.x,b.y,241,b.r*.55)
+   const id=b.gift
+   festivalGift=-1;b.note.removeFromParent()
+   collectTreasure(id,b.x,b.y,241,b.r*.55,finishFair)
    b.note=b.letter;b.gift=undefined;b.r=0
    lastDelivery={x:360,y:b.y}
    return
@@ -396,10 +496,10 @@ function keepsakes(root,make,paint){
     // Each new bubble carries a letter, or a keepsake that has been earned.
     b.seen=b.born
     if(b.gift!==undefined){b.note.visible=false;b.note=b.letter;b.gift=undefined}
-    const id=charmDue('festival')
+    const id=festivalGift
     if(id>=0&&!mail.some(q=>q.gift!==undefined)){
      b.gift=id;b.note.visible=false
-     b.note=charmModel('festival',id);root.add(b.note)
+     b.note=treasureModel(id).clone();root.add(b.note)
     }
    }
    const age=now-b.born

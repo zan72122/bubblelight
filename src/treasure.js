@@ -1,5 +1,6 @@
-// What the kingdom remembers between visits: repeated nights, their stars
-// and colours, keepsakes on a mobile, and traces left by the other seasons.
+// What the kingdom keeps between visits: one star for each night in the
+// tower sky, eighteen treasures in shaped frames on a vine branch, ice
+// lanterns on the river, and traces left by the other seasons.
 // Every element below is a depth-tested solid.
 const calm=fn=>{const s=seed,out=fn();seed=s;return out}
 // A layer at depth z whose children use gameplay coordinates and sizes.
@@ -12,20 +13,14 @@ function locateCharm(o,x,y,z,k){
  const s=1-z/focal
  o.position.set(x*s,525+(y-525)*s,z);o.scale.set(s*k,-s*k,s*k)
 }
+// Gameplay coordinates at a depth inside art, as in place(), and back.
+function artAt(x,y,z){const s=(focal-z)/focal;return V(x*s,525+(y-525)*s,z)}
+function toPlay(v){const s=focal/(focal-v.z);return {x:v.x*s,y:525+(v.y-525)*s}}
+function townToPlay(x,y,z){return project(town.localToWorld(V(x,y,z)))}
 const sceneName=()=>festival?'festival':winter?'winter':'tower'
-
-// Windows that were lit, and the colours each house remembers.
-for(const id of progress.lit){
- const h=houseState[id]
- h.ignite=-1e6;h.level=1;h.on=true;litData[id*4]=255
-}
-litHouses=progress.lit.length
-for(const h of houseState){
- const k=h.id*4
- h.hue=litData[k+1]=litData[k+2]=progress.hue[h.id];litData[k+3]=255
-}
-houseLights.needsUpdate=true
-if(litHouses){poolUpdate();reflectUpdate()}
+// The colour a bubble carries: 0 amber, 1-6 a dew or treasure, 7 rainbow.
+let pickedHue=progress.pick,stampTreasure=progress.stamp
+if(stampTreasure<0&&pickedHue>3)pickedHue=0
 
 // ---- solid shapes shared by the stars and the keepsakes ----
 function starShape(n,inner){
@@ -45,150 +40,118 @@ function puffy(shape,depth,bevel,k=1){
 const lathe=(rows,n=24)=>new T.LatheGeometry(rows.map(([x,y])=>new T.Vector2(x,y)),n)
 const glowMat=(c,e=.42,rough=.45,metal=.04)=>mat(c,rough,metal,{emissive:c,emissiveIntensity:e})
 
-// ---- the night sky: one star for each completed night, and the moon ----
+// ---- sparks: bursts and trails of light used by every new event ----
+const sparkMesh=new T.InstancedMesh(new T.OctahedronGeometry(1,0),basic(0xffffff),900)
+sparkMesh.frustumCulled=false;sparkMesh.setColorAt(0,C(0));sparkMesh.count=0;art.add(sparkMesh)
+const sparkList=[],sparkMatrix=new T.Matrix4(),sparkTone=C(0xffffff)
+// Either a radial burst at (x,y) or a stream that flies from (x,y) to (tx,ty).
+function twinkleBurst(x,y,n,{tx,ty,spread=70,life=1.1,color=0xffd690,size=2.6,z=300,delay=0,arc=90}={}){
+ for(let i=0;i<n;i++){
+  const a=R2(0,tau),r=R2(.25,1)*spread
+  sparkList.push({x,y,tx,ty,dx:r*cos(a),dy:r*sin(a)*.8,born:now+delay+(tx===undefined?0:R2(0,.35)),
+   life:life*R2(.7,1.25),size:size*R2(.5,1.25),z,arc:arc*R2(.6,1.3),
+   color:C(color).lerp(C(0xffffff),R2(0,.45)),spin:R2(0,tau)})
+ }
+ if(sparkList.length>900)sparkList.splice(0,sparkList.length-900)
+}
+function updateSparks(){
+ let count=0
+ for(let i=sparkList.length-1;i>=0;i--){
+  const p=sparkList[i],a=(now-p.born)/p.life
+  if(a>=1){sparkList.splice(i,1);continue}
+  if(a<0)continue
+  let x,y
+  if(p.shape){
+   // Out to the outline, a long hold in the shape, then a slow sinking.
+   const go=smooth(a/.3),fall=smooth((a-.7)/.3)
+   x=mix(p.x,p.tx,go)+p.dx*sin(PI*go);y=mix(p.y,p.ty,go)-p.arc*sin(PI*go)+70*fall*fall
+  }else if(p.tx===undefined){
+   const k=1-(1-a)**2.2
+   x=p.x+p.dx*k;y=p.y+p.dy*k+38*a*a
+  }else{
+   const k=smooth(a)
+   x=mix(p.x,p.tx,k)+p.dx*.45*sin(PI*k);y=mix(p.y,p.ty,k)-p.arc*sin(PI*k)+p.dy*.3*sin(PI*k)
+  }
+  const flicker=.55+.45*sin(p.spin*7+a*19)
+  const r=p.shape?p.size*(.75+.35*sin(min(PI,a*10)))*(1-.65*smooth((a-.7)/.3)):p.size*(1-a*.6)*(p.tx===undefined?1:.6+.6*sin(PI*a))
+  const s=(focal-p.z)/focal
+  sparkMesh.setMatrixAt(count,sparkMatrix.makeRotationZ(p.spin+a*6).scale(V(r*s,r*s*1.6,r*s)).setPosition(x*s,525+(y-525)*s,p.z))
+  sparkMesh.setColorAt(count++,sparkTone.copy(p.color).multiplyScalar((2.2+3.6*flicker)*(1-a*.55)))
+  if(count>=900)break
+ }
+ sparkMesh.count=count
+ if(count)sparkMesh.instanceMatrix.needsUpdate=sparkMesh.instanceColor.needsUpdate=true
+}
+
+// ---- shapes drawn in light ----
+// Outlines in unit coordinates, y up: 0 star, 1 flower, 2 heart, 3 fish,
+// 4 bird, 5 moon, 6 snowflake, 7 ring, 8 tree, 9 gem, 10 three balls.
+function outline(kind,n){
+ const pts=[],polar=f=>{for(let i=0;i<n;i++){const a=i/n*tau;const r=f(a);pts.push([r*cos(a),r*sin(a)])}}
+ const along=list=>{
+  // Evenly spaced points along a closed or open polyline.
+  const seg=[];let total=0
+  for(const line of list)for(let i=1;i<line.length;i++){const l=Math.hypot(line[i][0]-line[i-1][0],line[i][1]-line[i-1][1]);seg.push([line[i-1],line[i],l]);total+=l}
+  for(let k=0;k<n;k++){
+   let d=(k+.5)/n*total
+   for(const [a,b,l] of seg){if(d<=l){pts.push([mix(a[0],b[0],d/l),mix(a[1],b[1],d/l)]);break}d-=l}
+  }
+ }
+ if(kind===0){const c=[];for(let i=0;i<=10;i++){const a=PI/2+i*PI/5,r=i%2?.42:1;c.push([r*cos(a),r*sin(a)])}along([c])}
+ else if(kind===1)polar(a=>.55+.42*abs(cos(2.5*a)))
+ else if(kind===2)for(let i=0;i<n;i++){const t=i/n*tau;pts.push([16*sin(t)**3/17,(13*cos(t)-5*cos(2*t)-2*cos(3*t)-cos(4*t))/17+.1])}
+ else if(kind===3){const body=[],tail=[[.62,0],[1,.38],[1,-.38],[.62,0]];for(let i=0;i<=24;i++){const a=i/24*tau;body.push([-.12+.72*cos(a),.42*sin(a)])}along([body,tail])}
+ else if(kind===4){const w=[[-1,.35],[-.6,.55],[-.2,.25],[0,.05],[.2,.25],[.6,.55],[1,.35]],b=[[-.25,-.1],[0,-.35],[.25,-.1]];along([w,b])}
+ else if(kind===5){const c=[];for(let i=0;i<=20;i++){const a=PI*.25+i/20*PI*1.5;c.push([cos(a),sin(a)])}for(let i=20;i>=0;i--){const a=PI*.32+i/20*PI*1.36;c.push([.35+.72*cos(a),.1+.72*sin(a)])}along([c])}
+ else if(kind===6){const l=[];for(let i=0;i<6;i++){const a=i*PI/3;l.push([[0,0],[cos(a),sin(a)]]);l.push([[.55*cos(a+.5),.55*sin(a+.5)],[.6*cos(a),.6*sin(a)],[.55*cos(a-.5),.55*sin(a-.5)]])}along(l)}
+ else if(kind===8)along([[[0,1],[.75,-.45],[-.75,-.45],[0,1]],[[0,-.45],[0,-.9]]])
+ else if(kind===9)along([[[0,1],[.7,.25],[0,-1],[-.7,.25],[0,1]],[[-.7,.25],[.7,.25]]])
+ else if(kind===10){for(let k=0;k<3;k++){const m=Math.round(n/3);for(let i=0;i<m;i++){const a=i/m*tau;pts.push([.36*cos(a),.66-k*.66+.3*sin(a)])}}}
+ else polar(()=>1)
+ return pts
+}
+// Which outline each of the eighteen treasures draws when its bubble bursts.
+const treasureShape=[0,1,2,5,7,4, 6,10,2,8,2,9, 7,10,7,1,3,7]
+function shapeBurst(x,y,kind,{size=90,color=0xffd690,n=56,z=250,delay=0,life=2.8}={}){
+ for(const [u,v] of outline(kind,n))sparkList.push({x,y,tx:x+u*size,ty:y-v*size,dx:R2(-12,12),dy:0,
+  born:now+delay+R2(0,.1),life:life*R2(.94,1.06),size:R2(2.6,3.8),z,arc:R2(12,46),
+  color:C(color).lerp(C(0xffffff),R2(0,.3)),spin:R2(0,tau),shape:true})
+ if(sparkList.length>900)sparkList.splice(0,sparkList.length-900)
+}
+
+// ---- the night sky of the tower: one star for each finished night ----
 const skyFar=overlay(art,-11000)
 const starGeo=puffy(starShape(5,.49),.34,.2,.8)
 const starMats=tintRGB.map(([r,g,b])=>new T.MeshStandardMaterial({color:new T.Color(r,g,b),emissive:new T.Color(r,g,b),emissiveIntensity:2.3,roughness:.38}))
 starMats[7]=new T.MeshStandardMaterial({color:0xffffff,emissive:0xffffff,emissiveIntensity:2.6,roughness:.3})
-// The first seven stars draw a crown over the castle: the base, the two
-// outer points, the two dips, and the jewel at the centre last.
-const crownSlots=[[305,168],[575,168],[298,84],[582,84],[368,128],[512,128],[440,50]]
+// The first seven sit in an arc above the castle; later ones scatter.
+const starSlots=[[305,168],[575,168],[298,84],[582,84],[368,128],[512,128],[440,50]]
 const nightStars=[]
-function addStar(k,fresh){
- if(k>31)return
+function addStar(k,fresh,from){
+ if(k>31||k<1)return
  let x,y,size=13,hue=1+(k-1)%7
- if(k<=7)[x,y]=crownSlots[k-1]
+ if(k<=7)[x,y]=starSlots[k-1]
  else{
-  // Later nights scatter smaller stars over the hills.
   const u=(k*.618034)%1,v=(k*.754878)%1
-  ;[x,y]=k%4===0?[606+88*u,236-70*v]:[-150+410*u,176+58*v]
+  ;[x,y]=k%4===0?[606+88*u,236-70*v]:[330+380*u,26+66*v]
   size=6.5+2.5*v
  }
  const o=mesh(skyFar,starGeo,starMats[hue],x,y,0)
  o.visible=!fresh
- nightStars.push({o,x,y,size,hue,k,born:fresh?now:-100})
+ nightStars.push({o,x,y,size,hue,k,born:fresh?now:-100,from:from||{x:425,y:182}})
 }
-for(let k=1;k<=nights;k++)addStar(k,false)
-const crownPath=[0,2,4,6,5,3,1,0].map(i=>[...crownSlots[i],0])
-const crownLine=group(skyFar),crownGlow=basic(C(0xffd27a).multiplyScalar(1.3))
-for(let i=0;i<7;i++)tube(crownLine,crownGlow,[crownPath[i],crownPath[i+1]],1.4,2,5)
-batch(crownLine)
-crownLine.visible=false
-const moonU={tm:clockU,wake:{value:0}}
-const moonBall=mesh(skyFar,filmGeometry,new T.ShaderMaterial({uniforms:moonU,
- vertexShader:`varying vec3 n;void main(){n=normal;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
- fragmentShader:`varying vec3 n;uniform float wake,tm;
- ${noiseGL}
- void main(){
-  vec3 N=normalize(n);
-  // Local Y runs down the screen. A thin crescent fills out when the moon wakes.
-  float h=dot(N,normalize(vec3(.74,.46,-.5)))+1.5*wake;
-  float maria=.66+.6*clouds(N.xy*5.+3.);
-  vec3 lit=vec3(2.3,2.,1.36)*maria*(1.+.16*wake*sin(tm*5.));
-  gl_FragColor=vec4(vec3(.05,.07,.14)+lit*smoothstep(-.07,.2,h),1.);
- }`}),652,72,0)
-moonBall.scale.setScalar(0)
-const moonSpot=[652,72]
-let celebrateAt=-100,sleepAt=-100,moonWake=-100,moonSize=0,nightFire=null,fireQueue=[],sleepMotes=[]
-function completeNight(){
- nightDone=true;nights++;celebrateAt=now
- if(nights<=7)pickedHue=nights
- const grand=nights===7
- fireQueue=[[.25,430,170,360],[1.1,560,230,330],[1.9,330,250,340],[2.9,470,120,420],[3.9,610,180,350],[4.8,380,190,380],
-  ...(grand?[[5.8,250,150,400],[6.7,520,110,430],[7.6,400,210,440]]:[])].map(([t,...rest])=>[now+t,...rest])
- addStar(nights,true)
- delightAt=now;lastDelivery={x:430,y:200}
- flushSave()
-}
-function beginSleep(){
- sleepAt=now;nightDone=false;moonWake=-100
- rewindFrom=nightU.value;rewindAt=now;duskAt=now+3.5
- firstWave=false;waveAt=duskAt+15
- litHouses=0
- for(const h of houseState){
-  h.on=false;h.ignite=Infinity
-  h.fade=now+.25+(2300-h.d)*.0011+R2(0,.35)
- }
- sleepMotes=houseState.map(h=>[h.fade,h]).sort((a,b)=>b[0]-a[0])
- flushSave()
-}
-// Colour spreads street by street from the house under a tinted bubble.
-function delivered(b,h){
- progress.pops++;progress.deeds.tower++
- if(b.hue){
-  const bank=p=>Math.sign(p.x-river(p.d))
-  const near=houseState.map(q=>{
-   let cost=abs(q.x-h.x)+.86*abs(q.d-h.d)
-   if(bank(q)!==bank(h))cost+=min(...[812,1320,2110].map(d=>abs(q.d-d)))*.64+63
-   return {q,cost}
-  }).sort((a,c)=>a.cost-c.cost).slice(0,Math.round(16+b.r*.4))
-  near.forEach(({q,cost},i)=>{
-   q.paintAt=now+.82+.011*cost+.02*i
-   q.paintHue=b.hue>6?1+(q.id*5+progress.pops)%6:b.hue
-  })
- }
- persist()
-}
-function updateNight(){
- const age=now-celebrateAt
- cheerU.value=smooth(age/.4)*(1-smooth((age-5.5)/4))
- while(fireQueue.length&&fireQueue[0][0]<=now){
-  const [,x,y,radius]=fireQueue.shift()
-  nightFire??=festivalFireworks(art)
-  calm(()=>nightFire.launch({x,y,r:60},radius))
-  delightAt=now
- }
- nightFire?.update()
- // Rising lights of a closing night join the sky.
- while(sleepMotes.length&&sleepMotes.at(-1)[0]<=now){
-  const h=sleepMotes.pop()[1]
-  if(dust.length<900)dust.push({x:h.sx,y:h.sy,edge:0,a:0,bead:false,dx:R2(-16,16),dy:R2(-8,8),
-   ex:h.sx+R2(-70,70),ey:R2(-60,30),born:now,time:R2(1.7,2.7),size:R2(1.3,3.1)})
- }
+for(let k=1;k<=progress.nights;k++)addStar(k,false)
+function updateStars(){
  for(const s of nightStars){
-  const t=now-s.born,u=smooth((t-.5)/2.3),chosen=s.hue===pickedHue&&s.k<=7
+  const t=now-s.born,u=smooth((t-.5)/2.3)
   s.o.visible=t>.5
-  const x=mix(425,s.x,u),y=mix(182,s.y,u)-70*sin(PI*u)
-  const r=s.size*(smooth((t-.5)/.5)+.9*gauss((t-2.9)/.42))*(chosen?1.42+.1*sin(now*4.6):1)*(1+.06*sin(now*2.1+s.k*1.9))
+  const x=mix(s.from.x,s.x,u),y=mix(s.from.y,s.y,u)-70*sin(PI*u)
+  const r=s.size*(smooth((t-.5)/.5)+.9*gauss((t-2.9)/.42))*(1+.06*sin(now*2.1+s.k*1.9))
   s.o.position.set(x,y,0)
   s.o.scale.set(r,-r,r)
-  s.o.rotation.set(0,(chosen?.34:.5)*sin(now*.83+s.k*2.4)+(chosen?.42*sin(now*2.7):0),.1*sin(now*.61+s.k)+(chosen?.2*sin(now*2.1):0))
+  s.o.rotation.set(0,.5*sin(now*.83+s.k*2.4),.1*sin(now*.61+s.k))
  }
  starMats[7].emissive.setHSL((now*.11)%1,.62,.62)
- crownLine.visible=nights>=7&&(nights>7||age>3.4)
- const shown=nightDone?smooth((age-5.6)/1.4):1-smooth((now-sleepAt)/.9)
- const wake=smooth((now-moonWake)/.25)*(1-smooth((now-moonWake-3.4)/.8))
- moonU.wake.value=wake
- // A waiting moon gives two small hops now and then: an invitation without words.
- const beat=nightDone&&age>11&&now-moonWake>6?(age-11)%6.5:9
- const hop=.15*gauss((beat-.45)/.2)+.09*gauss((beat-1)/.18)
- moonSize=38*shown*(1+.24*wake+.035*sin(now*2.2)+hop)
- moonBall.scale.setScalar(max(.001,moonSize))
- moonBall.visible=moonSize>.5
- for(const b of [held,...flying])if(b?.hue===7){
-  const [r,g,bl]=new T.Color().setHSL((now*.21+b.u.seed.value)%1,.9,.55).toArray()
-  b.u.tint.value.set(r,g,bl)
- }
-}
-function touchSky(p){
- const far=(x,y)=>Math.hypot(p.x-x,p.y-y)
- if(nightDone&&moonSize>24&&far(...moonSpot)<moonSize+16){
-  if(now-moonWake>.3&&now-moonWake<4.2)beginSleep()
-  else if(now-moonWake>=4.2){
-   moonWake=now
-   calm(()=>glitter(moonSpot[0],moonSpot[1],{sx:moonSpot[0],sy:moonSpot[1]+30},16))
-  }
-  return true
- }
- const star=nightStars.filter(s=>s.k<=7&&now-s.born>3&&far(s.x,s.y)<30).sort((a,b)=>far(a.x,a.y)-far(b.x,b.y))[0]
- if(star){
-  pickedHue=pickedHue===star.hue?0:star.hue
-  if(held)tintBubble(held,pickedHue)
-  calm(()=>glitter(star.x,star.y,{sx:star.x,sy:star.y+22},12))
-  persist()
-  return true
- }
- return false
 }
 
 // ---- keepsakes: six for each season ----
@@ -351,155 +314,242 @@ function charmModel(scene,id){
  mesh(g,new T.TorusGeometry(.13,.035,5,12),cm.gold,0,1.06,0)
  return charmCache[key]=batch(g)
 }
-const mobileSlots={
- tower:[-70,-10,50,110,170,230].map((x,i)=>[x,i%2?132:82]),
- winter:[-70,-10,50,110,170,230].map((x,i)=>[x,i%2?132:82]),
- festival:[28,84,140,196,252,308].map((x,i)=>[x,i%2?118:70])}
-const mobiles={}
+// Treasure ids: 0-5 the tower set, 6-11 the winter set, 12-17 the festival set.
+const treasureModel=id=>charmModel(charmSeasons[Math.floor(id/6)],id%6)
+// The colour each treasure gives to the next bubble.
+const treasureHue=[5,1,1,6,5,2, 2,6,1,3,6,2, 1,3,5,7,5,1]
+
+// ---- the treasure frames: a vine branch from the tower with 18 hooks ----
+const shelfLayout={
+ tower:{x:-70,step:62,rows:[66,122,178],rod:20},
+ winter:{x:-70,step:62,rows:[66,122,178],rod:20},
+ festival:{x:20,step:62,rows:[58,112,166],rod:14}}
+const ghostMat=new T.MeshStandardMaterial({color:0x2a3a66,emissive:0x8fb0ff,emissiveIntensity:.32,roughness:.4,transparent:true,opacity:.3,depthWrite:false})
+const nextMat=new T.MeshStandardMaterial({color:0x7a5a22,emissive:0xffc45a,emissiveIntensity:.9,roughness:.35,transparent:true,opacity:.55,depthWrite:false})
+function ghostOf(id,m){
+ const g=treasureModel(id).clone()
+ g.traverse(o=>{if(o.isMesh)o.material=m})
+ return g
+}
+const shelves={}
 let festivalStage=null
-function mobileFor(scene){
- if(mobiles[scene])return mobiles[scene]
- const parent=scene==='festival'?festivalStage:art,layer=overlay(parent,150)
+// The treasure that the current night will give, so its frame can glow.
+let nextTreasure=-1
+function shelfFor(scene){
+ if(shelves[scene])return shelves[scene]
+ const parent=scene==='festival'?festivalStage:art,layer=overlay(parent,150),L=shelfLayout[scene]
  const chain=mat(0xdba95a,.36,.7,{emissive:0x7a4d17})
- const hooks=mobileSlots[scene].map(([x,y],i)=>{
-  const arm=group(layer,x,-40),len=y+40
+ const right=L.x+5*L.step+40
+ // A vine-wrapped branch reaching out of the tower above the frame.
+ const rodPath=[[L.x-120,-70,0],[L.x-70,L.rod-6,0],[(L.x+right)/2,L.rod+4,0],[right,L.rod-2,0]]
+ tube(layer,vine,rodPath,3.2,24,6)
+ const rod=spline(rodPath)
+ for(let i=0;i<28;i++){
+  const p=rod.getPoint(.12+.86*i/27)
+  bead(layer,i%3?leaf:vine,p.x+R2(-4,4),p.y+R2(-5,5),R2(-3,3),6,R2(9,13),2.6).rotation.z=R2(-2,2)
+ }
+ const hooks=[]
+ for(let row=0;row<3;row++)for(let col=0;col<6;col++){
+  const id=row*6+col,x=L.x+col*L.step,y=L.rows[row]+(col%2?10:0)
+  const arm=group(layer,x,L.rod)
+  const len=y-L.rod
   cyl(arm,chain,0,len/2-9,0,1.05,1.05,len-18,6)
   for(let j=13;j<len-24;j+=17)bead(arm,chain,0,j,0,2.2)
   mesh(arm,new T.TorusGeometry(5.6,1.5,6,14),chain,0,len-12,0)
   batch(arm)
   const seat=group(arm,0,len+11,0)
   seat.scale.set(19,-19,19)
-  return {arm,seat,x,y:y+11,i,kick:-100}
- })
+  const ghost=ghostOf(id,ghostMat),glowing=ghostOf(id,nextMat)
+  seat.add(ghost);seat.add(glowing);glowing.visible=false
+  hooks.push({arm,seat,ghost,glowing,x,y:y+11,id,kick:-100,full:false})
+ }
+ batch(layer)
  const flights=[]
  function hang(id){
-  const c=charmModel(scene,id)
-  hooks[id].seat.add(c)
+  const h=hooks[id],c=treasureModel(id).clone()
+  h.seat.add(c)
   c.position.set(0,0,0);c.scale.setScalar(1);c.rotation.set(0,0,0);c.visible=true
-  hooks[id].full=true
+  h.full=true;h.ghost.visible=h.glowing.visible=false
  }
- for(const id of progress.charms[scene])hang(id)
+ for(const id of progress.treasures)hang(id)
  layer.visible=false
- return mobiles[scene]={hooks,layer,
-  arrive(id,x,y,z,k){
-   const c=charmModel(scene,id)
+ return shelves[scene]={hooks,layer,flights,
+  arrive(id,x,y,z,k,done){
+   const c=treasureModel(id).clone()
    parent.add(c);c.visible=true
-   flights.push({c,id,x,y,z,k,t:now})
+   flights.push({c,id,x,y,z,k,t:now,done})
   },
   update(on){
-   layer.visible=on&&(progress.charms[scene].length>0)
+   layer.visible=on
    for(let i=flights.length-1;i>=0;i--){
     const f=flights[i],h=hooks[f.id],u=smooth((now-f.t)/1.4)
     f.c.visible=on
-    if(u>=1){flights.splice(i,1);hang(f.id);h.kick=now;continue}
+    if(u>=1){
+     flights.splice(i,1);f.c.removeFromParent();hang(f.id);h.kick=now
+     calm(()=>twinkleBurst(h.x,h.y,30,{spread:44,life:1,color:0xffe2a0,z:150}))
+     f.done?.()
+     continue
+    }
     locateCharm(f.c,mix(f.x,h.x,u),mix(f.y,h.y,u)-130*sin(PI*u),mix(f.z,150,u),mix(f.k,19,u)*(1+.55*sin(PI*u)))
     f.c.rotation.set(0,u*tau*2,0)
    }
-   if(!layer.visible)return
-   const complete=progress.charms[scene].length===charmSteps.length
+   if(!on)return
+   const complete=progress.treasures.length===TREASURES
    for(const h of hooks){
-    const a=now-h.kick,swing=.6*exp(-1.5*a)*sin(7.2*a)
-    h.arm.rotation.z=.03*sin(now*.9+h.i*1.7)+(a<6?swing*.42:0)
-    h.seat.rotation.y=.45*sin(now*.62+h.i*2.1)+(a<6?5*exp(-1.1*a):0)+(complete?.6*sin(now*1.6+h.i):0)
-    const s=19*(1+(a<6?.22*exp(-3*a):0))
+    const a=now-h.kick,swing=.6*exp(-1.5*a)*sin(7.2*a),picked=h.full&&stampTreasure===h.id
+    h.arm.rotation.z=.03*sin(now*.9+h.id*1.7)+(a<6?swing*.42:0)
+    h.seat.rotation.y=.45*sin(now*.62+h.id*2.1)+(a<6?5*exp(-1.1*a):0)+(complete||picked?.6*sin(now*1.6+h.id):0)
+    const s=19*(1+(a<6?.22*exp(-3*a):0)+(picked?.18+.05*sin(now*4.4):0))
     h.seat.scale.set(s,-s,s)
+    // Only the frame that the coming treasure will fill shines.
+    if(!h.full){
+     const next=h.id===nextTreasure
+     h.glowing.visible=next;h.ghost.visible=!next
+    }
    }
+   nextMat.emissiveIntensity=.7+.5*sin(now*2.6)
   },
   touch(p){
-   const h=hooks.find(h=>h.full&&Math.hypot(p.x-h.x,p.y-h.y)<27)
-   if(!h||!layer.visible)return false
+   if(!layer.visible)return false
+   const h=hooks.filter(h=>Math.hypot(p.x-h.x,p.y-h.y)<50).sort((a,b)=>Math.hypot(p.x-a.x,p.y-a.y)-Math.hypot(p.x-b.x,p.y-b.y))[0]
+   if(!h)return false
    h.kick=now
-   calm(()=>glitter(h.x,h.y,{sx:h.x,sy:h.y+40},10))
+   calm(()=>twinkleBurst(h.x,h.y,h.full?18:8,{spread:36,life:.8,color:h.full?0xffe2a0:0x9fb8ff,z:150}))
+   // A collected treasure becomes the stamp of the next bubbles.
+   if(h.full&&!winter){
+    if(stampTreasure===h.id){stampTreasure=-1;pickedHue=0}
+    else{stampTreasure=h.id;pickedHue=treasureHue[h.id]}
+    if(held&&!held.giant){tintBubble(held,pickedHue);dressBubble(held)}
+    delightAt=now;lastDelivery={x:h.x,y:h.y}
+   }
    return true
   }}
 }
-// A bubble with a keepsake inside drifts up from the giver and waits.
+// A bubble with a treasure inside drifts up from the giver and waits.
+// If nobody opens it, it opens by itself after a while.
 const gifts=[]
-function spawnGift(scene,id,born,from){
+function spawnGift(id,born,from,{hx=170,hy=360,wait=6,onOpen}={}){
  const b=calm(()=>glass(44))
  tintBubble(b,5)
- const charm=charmModel(scene,id)
+ const charm=treasureModel(id).clone()
  art.add(charm);charm.visible=false
- gifts.push({scene,id,b,charm,born,life:18,hx:R2(150,280),hy:R2(330,400),...from})
-}
-function offerGift(arm,start){
- if(winter||gifts.length)return
- const id=charmDue('tower')
- if(id>=0)spawnGift('tower',id,start+1.9,{arm})
-}
-function winterGift(site){
- if(gifts.length)return
- const id=charmDue('winter')
- if(id<0)return
- const p=iceProjection(site.x,site.y,site.d)
- spawnGift('winter',id,now+.5,{ox:p.x,oy:p.y-12})
+ gifts.push({id,b,charm,born,rise:5.4,wait,hx,hy,onOpen,scene:sceneName(),...from})
 }
 function dropGifts(){
- for(const g of gifts.splice(0)){recycle(g.b);g.charm.visible=false}
+ for(const g of gifts.splice(0)){recycle(g.b);g.charm.removeFromParent()}
 }
+// A treasure waits in its own scene, on that scene's clock.
 function updateGifts(){
  for(const g of [...gifts]){
+  if(g.scene!==sceneName()){g.b.o.visible=g.charm.visible=false;continue}
   const age=now-g.born
+  g.b.o.visible=g.charm.visible=age>=0
   if(age<0)continue
   if(g.ox===undefined){
    const tip=project(g.arm.localToWorld(replyRing.clone()))
    g.ox=tip.x;g.oy=tip.y
   }
-  if(age>=g.life){
-   gifts.splice(gifts.indexOf(g),1);recycle(g.b);g.charm.visible=false
-   continue
-  }
-  const u=smooth(age/5.4),leave=smooth((age-g.life+2.6)/2.6)
+  const u=smooth(age/g.rise)
   g.x=mix(g.ox,g.hx,u)+24*sin(age*.86+g.id)*u
-  g.y=mix(g.oy,g.hy,u)-64*sin(PI*u)+9*sin(age*1.55)-190*leave
-  g.r=44*smooth(age/1.3)*(1-.92*leave)
+  g.y=mix(g.oy,g.hy,u)-64*sin(PI*u)+9*sin(age*1.55)
+  g.r=44*smooth(age/1.3)*(1+.06*sin(age*3.1)*u)
   place(g.b,g.x,g.y,285,g.r,.1,.8)
-  g.charm.visible=g.r>3
   locateCharm(g.charm,g.x,g.y,285,g.r*.55)
   g.charm.rotation.set(.16*sin(age*1.3),age*1.15,.12*sin(age*1.7))
+  if(age>=g.rise+g.wait)openGift(g,true)
  }
 }
-function collectCharm(scene,id,x,y,z,k){
- if(progress.charms[scene].includes(id))return
- progress.charms[scene].push(id)
- mobileFor(scene).arrive(id,x,y,z,k)
- delightAt=now
- flushSave()
-}
-function touchGift(p){
- const g=gifts.filter(g=>g.r>8&&Math.hypot(g.x-p.x,g.y-p.y)<max(46,g.r+13))[0]
- if(!g)return false
+function openGift(g,itself=false){
  gifts.splice(gifts.indexOf(g),1)
  g.b.burst=now;ruptures.push(g.b)
+ g.charm.removeFromParent()
  calm(()=>glitter(g.x,g.y,{sx:g.x,sy:g.y+46},36,g.b.size))
- collectCharm(g.scene,g.id,g.x,g.y,285,g.r*.55)
- lastDelivery={x:g.x,y:g.y}
+ collectTreasure(g.id,g.x,g.y,285,g.r*.55,g.onOpen)
+ if(!itself){lastDelivery={x:g.x,y:g.y};delightAt=now}
+}
+function collectTreasure(id,x,y,z,k,done){
+ if(!progress.treasures.includes(id))progress.treasures.push(id)
+ shelfFor(sceneName()).arrive(id,x,y,z,k,()=>{delightAt=now;done?.()})
+}
+function touchGift(p){
+ const g=gifts.filter(g=>g.scene===sceneName()&&now>=g.born&&g.r>8&&Math.hypot(g.x-p.x,g.y-p.y)<max(52,g.r+13))[0]
+ if(!g)return false
+ openGift(g)
  return true
 }
-// A press on something in the sky is not a breath.
-function touchTreasure(p){
- if(touchGift(p))return true
- if(!winter&&touchSky(p))return true
- return !!mobiles[sceneName()]?.touch(p)
+// The next new treasure for a night. Each night of each scene gives one,
+// never one already held, and its own season's set comes first.
+function chooseTreasure(scene,random){
+ const free=[...Array(TREASURES).keys()].filter(i=>!progress.treasures.includes(i))
+ if(!free.length)return -1
+ const own=free.filter(i=>charmSeasons[Math.floor(i/6)]===scene)
+ const list=own.length?own:free
+ return list[Math.floor(random()*list.length)]
 }
 
 // ---- traces of the other seasons ----
-// Ice bubbles that slid under the bridge drift down the river as lights.
-const floatMesh=new T.InstancedMesh(ballGeo,mat(0xcfeaff,.22,.1,{emissive:0x8fd0ff,emissiveIntensity:2.4}),14)
-floatMesh.frustumCulled=false
-town.add(floatMesh)
-function updateFloats(){
- const n=floatMesh.count=min(14,progress.bridge)
- floatMesh.visible=!winter&&n>0
- if(!floatMesh.visible)return
- const m=new T.Matrix4()
- for(let i=0;i<n;i++){
-  const u=(i*.618034+clockU.value*(.0085+.0021*sin(i*1.9)))%1,d=452+1650*u
-  const r=(2.5+.9*sin(i*2.7)**2)*smooth(u*14)*(1-smooth((u-.9)*10))
-  m.makeScale(r,r,r).setPosition(river(d)+27*sin(i*2.4)+6*sin(clockU.value*.31+i),-5.7+.74*r+.22*sin(clockU.value*1.8+i),-d)
-  floatMesh.setMatrixAt(i,m)
+// Ice bubbles that slid under the bridge come back as ice lanterns on the
+// evening river. A touch sends the candle flame to the nearest dark house.
+const iceLanterns=[]
+{
+ const shellMat=new T.ShaderMaterial({transparent:true,depthWrite:false,uniforms:{tm:clockU},
+  vertexShader:`varying vec3 N,P,L;void main(){L=position;N=normalMatrix*normal;vec4 p=modelViewMatrix*vec4(position,1.);P=p.xyz;gl_Position=projectionMatrix*p;}`,
+  fragmentShader:`varying vec3 N,P,L;uniform float tm;
+  ${noiseGL}
+  void main(){
+   vec3 n=normalize(N),v=normalize(-P);
+   float c=clamp(dot(n,v),0.,1.),rim=pow(1.-c,2.4);
+   float fern=pow(noise(L.xy*6.+L.z*3.)*noise(L.yz*11.+1.7),1.5);
+   float low=smoothstep(.6,-.4,L.y);
+   vec3 col=vec3(1.85,.92,.33)*(.35+.65*c)*(.75+.25*sin(tm*4.3+L.x*7.))*(.55+.45*low);
+   col+=vec3(.45,.68,1.05)*rim*.7+vec3(1.,.93,.86)*fern*.8;
+   gl_FragColor=vec4(col,min(.9,.3+.4*c+rim*.5+fern*.45));
+  }`})
+ const flameMat=basic(C(0xffb44c).multiplyScalar(7.5)),glint=basic(C(0xd9f1ff).multiplyScalar(1.6))
+ for(let i=0;i<12;i++){
+  const g=group(town)
+  ell(g,flameMat,0,-1.4,0,1.5,2.4,1.5)
+  const shell=ell(g,shellMat,0,0,0,7,7,7,filmGeometry)
+  shell.renderOrder=1
+  mesh(g,new T.TorusGeometry(7.6,.3,6,32),glint,0,-5.2,0).rotation.x=PI/2
+  g.visible=false
+  // The first ones start mid-river, where they are easiest to see and touch.
+  iceLanterns.push({g,phase:(.45+i*.37)%1+.03*sin(i*7),side:sin(i*2.13),ready:-10})
  }
- floatMesh.instanceMatrix.needsUpdate=true
+}
+function lanternSpot(l){
+ const u=(l.phase+clockU.value*.0068)%1,d=1180-700*u
+ return {u,d,x:river(d)+l.side*26,y:.4+.55*sin(clockU.value*1.3+l.phase*40)}
+}
+function updateLanterns(){
+ const shown=winter?0:min(12,progress.bridge)
+ iceLanterns.forEach((l,i)=>{
+  l.g.visible=i<shown
+  if(!l.g.visible)return
+  const s=lanternSpot(l)
+  l.g.position.set(s.x,s.y,-s.d)
+  const charge=smooth((now-l.ready)/1.5)
+  l.g.scale.setScalar(smooth(s.u/.06)*smooth((1-s.u)/.06)*(.82+.18*charge))
+  l.g.children[0].visible=charge>.05
+  l.g.rotation.y=now*.2+l.phase*9
+ })
+}
+function lanternAt(p){
+ const shown=min(12,progress.bridge)
+ for(let i=0;i<shown;i++){
+  const l=iceLanterns[i]
+  if(now<l.ready||!l.g.visible||l.g.scale.x<.5)continue
+  const s=lanternSpot(l),q=townToPlay(s.x,s.y+3,-s.d)
+  if(Math.hypot(q.x-p.x,q.y-p.y)<52)return {l,q}
+ }
+ return null
+}
+function sendLantern({l,q}){
+ l.ready=now+22
+ const h=target(q.x,q.y-40,true)||target(q.x,q.y-40)
+ twinkleBurst(q.x,q.y,40,{tx:h.sx,ty:h.sy,life:1.1,color:0xffc070,arc:110,z:300})
+ lanternLight(h,now+1.1)
+ delightAt=now;lastDelivery={x:q.x,y:q.y}
 }
 // One more shooting star crosses the evening for each festival shower.
 const meteor=new T.InstancedMesh(dotGeo,basic(C(0xdff0ff).multiplyScalar(4.5)),7)
@@ -545,28 +595,38 @@ function restoreIce(){
  gardenSlot=resting.filter(b=>!b.site.roof).length
  if(resting.length)contactShadows()
 }
-
+// A press on something in the sky or on the river is not a breath.
+function touchTreasure(p){
+ if(touchGift(p))return true
+ if(!winter&&!festival){
+  const l=lanternAt(p)
+  if(l){sendLantern(l);return true}
+ }
+ return !!shelves[sceneName()]?.touch(p)
+}
 function updateTreasure(){
  const scene=sceneName()
  skyFar.visible=scene==='tower'
- if(scene==='tower'){updateNight();updateMeteor()}
+ if(scene==='tower'){updateStars();updateMeteor()}
  else if(scene==='winter')cheerU.value=0
- if(scene!=='festival')updateGifts()
- updateFloats()
+ updateGifts()
+ updateLanterns()
  for(const s of charmSeasons){
-  if(!mobiles[s]&&(s!=='festival'||festivalStage)&&(progress.charms[s].length||s===scene&&charmDue(s)>=0))mobileFor(s)
-  mobiles[s]?.update(s===scene)
+  if(!shelves[s]&&(s!=='festival'||festivalStage)&&s===scene)shelfFor(s)
+  shelves[s]?.update(s===scene)
  }
- autosave()
+ updateSparks()
 }
 function treasureState(){
- const count=s=>progress.charms[s].length
- return {nights,nightDone,hue:pickedHue,painted:houseState.filter(h=>h.hue).length,
-  charms:{tower:count('tower'),winter:count('winter'),festival:count('festival')},deeds:{...progress.deeds},
-  gifts:gifts.filter(g=>now>=g.born&&g.r>8).map(g=>({...screen(g.x,g.y),charm:g.id,radius:g.r})),
-  stars:nightStars.filter(s=>s.k<=7&&now-s.born>3).map(s=>({...screen(s.x,s.y),hue:s.hue})),
-  moon:nightDone&&moonSize>24?screen(...moonSpot):null,moonAwake:now-moonWake<4.2,crown:crownLine.visible,sparks:nightFire?.count()||0,
-  keepsakes:(mobiles[sceneName()]?.hooks||[]).filter(h=>h.full).map(h=>({...screen(h.x,h.y),charm:h.i})),
+ const shelf=shelves[sceneName()]
+ return {nights:progress.nights,fairs:progress.fairs,mornings:progress.mornings,hue:pickedHue,stamp:stampTreasure,
+  painted:houseState.filter(h=>h.hue).length,embers:houseState.filter(h=>h.ember).length,
+  treasures:[...progress.treasures],nextTreasure,
+  gifts:gifts.filter(g=>g.scene===sceneName()&&now>=g.born&&g.r>8).map(g=>({...screen(g.x,g.y),treasure:g.id,radius:g.r})),
+  stars:nightStars.filter(s=>now-s.born>3).map(s=>({...screen(s.x,s.y),hue:s.hue})),
+  keepsakes:(shelf?.hooks||[]).filter(h=>h.full).map(h=>({...screen(h.x,h.y),treasure:h.id})),
+  frames:(shelf?.hooks||[]).map(h=>({...screen(h.x,h.y),full:h.full,next:h.id===nextTreasure})),
   draws:renderer.info.render.calls,triangles:renderer.info.render.triangles,
-  floats:min(14,progress.bridge),bridge:progress.bridge,letters:progress.letters,showers:progress.climaxes,saveBroken}
+  lanterns:iceLanterns.filter(l=>l.g.visible).map(l=>{const s=lanternSpot(l),q=townToPlay(s.x,s.y+3,-s.d);return {...screen(q.x,q.y),ready:now>=l.ready&&l.g.scale.x>=.5}}),
+  bridge:progress.bridge,letters:progress.letters,showers:progress.climaxes,saveBroken,saves,migrated:progress.migrated,sky:progress.sky}
 }
